@@ -21,7 +21,7 @@ For this application's runnable commands use [INSTALL.md](../INSTALL.md).
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | Normative product requirements and acceptance criteria |
 | [`PEER_REVIEW.md`](PEER_REVIEW.md) | Required cross-team audit procedure, valid-finding standard, and safety rules |
 | [`DOCKER.md`](DOCKER.md) | How to build and run the environment from the repository's `Dockerfile` |
-| [`templates/github/ISSUE_TEMPLATE/audit_bug_report.yml`](../.github/ISSUE_TEMPLATE/audit_bug_report.yml) | GitHub Issue Form for audit findings; every team enables it |
+| [audit issue forms](../.github/ISSUE_TEMPLATE/) | GitHub Issue Forms for audit findings, organized by report type |
 | [`templates/github/labels.yml`](../.github/labels.yml) | Audit labels every team imports into its repository |
 
 
