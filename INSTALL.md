@@ -37,6 +37,10 @@ python -m pip install -r requirements.txt -e "./backend[dev]"
 
 ## Environment Variables
 
+Login protection (#28) uses the existing PostgreSQL instance and migration b3c8e1d7f240; run the normal Alembic upgrade when updating an existing installation. It preserves accounts, passwords and sessions. No Redis, extra service, or new secret is required. The policy is 10 login attempts per source IP per 60 seconds, with 429 and Retry-After after the budget is exhausted. All workers must use the same database. New-account passwords must contain at least 8 characters; existing shorter passwords remain usable for login.
+
+The supplied Docker configuration keeps uvicorn on 127.0.0.1 and trusts forwarded client addresses only from that loopback nginx. Keep that boundary when deploying; do not set a wildcard forwarded-address trust. Existing documentation commands remain unchanged. Resetting demo data does not reset a live login quota; wait for its 60-second expiry when repeating login smoke checks.
+
 | Variable | Required | Docker default / fallback | Purpose |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | yes | image default points at the in-container PostgreSQL | SQLAlchemy/psycopg connection string |

@@ -24,6 +24,11 @@ function RegisterPage() {
         if (loading) return;
         setError('');
 
+        if (Array.from(password).length < 8) {
+            setError('auth.passwordMinimum');
+            return;
+        }
+
         if (password !== confirmPassword) {
             setError('auth.passwordMismatch');
             return;
@@ -66,18 +71,22 @@ function RegisterPage() {
                             <input
                                 id="register-password"
                                 type="password"
+                                minLength={8}
+                                aria-describedby="register-password-hint"
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 autoComplete="new-password"
                                 required
                                 disabled={loading}
                             />
+                            <p id="register-password-hint" className="remember-hint">{t('auth.passwordMinimum')}</p>
                         </div>
                         <div className="field">
                             <label htmlFor="register-confirm">{t('auth.confirmPassword')}</label>
                             <input
                                 id="register-confirm"
                                 type="password"
+                                minLength={8}
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
                                 autoComplete="new-password"

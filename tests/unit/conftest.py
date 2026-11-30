@@ -26,6 +26,15 @@ def no_database_connections(monkeypatch):
     monkeypatch.setattr(Engine, "connect", forbidden)
 
 
+@pytest.fixture(autouse=True)
+def isolated_login_quota(monkeypatch):
+    """纯业务单测隔离 PostgreSQL 配额；真实配额由 PG 集成测试验证。"""
+    from app.main import app
+    from app.users.service import enforce_login_rate_limit
+
+    monkeypatch.setitem(app.dependency_overrides, enforce_login_rate_limit, lambda: None)
+
+
 @pytest.fixture
 def result():
     def make(rows=(), first=None):

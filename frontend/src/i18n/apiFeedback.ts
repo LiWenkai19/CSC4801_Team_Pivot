@@ -38,6 +38,7 @@ export function apiFeedback(reason: unknown, fallback: MessageKey): MessageKey {
         case 401: return 'api.session'
         case 403: return 'api.forbidden'
         case 422: return 'api.invalidInput'
+        case 429: return 'auth.tooManyAttempts'
         default: return fallback
     }
 }

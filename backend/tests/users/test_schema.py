@@ -48,6 +48,18 @@ def test_login_preserves_password_and_remember_me_default():
     assert request.remember_me is False
 
 
+@pytest.mark.parametrize("password", ["x", "1234567", "🙂" * 7])
+def test_issue28_new_account_requires_eight_characters(password):
+    with pytest.raises(ValidationError):
+        UserCreate(email="policy@example.com", password=password, role=Role.Candidate)
+
+
+@pytest.mark.parametrize("password", ["12345678", "🙂" * 8, "  keep  "])
+def test_issue28_eight_characters_are_accepted_without_trimming(password):
+    value = UserCreate(email="policy@example.com", password=password, role=Role.Candidate)
+    assert value.password == password
+
+
 def test_profile_create_allows_omitting_optional_content():
     """仅名称即可创建基本资料，其他内容默认空值。"""
     candidate = CandidateProfileCreate(display_name=" Alice ")

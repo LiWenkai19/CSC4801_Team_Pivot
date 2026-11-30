@@ -1,5 +1,6 @@
 """在独立空库/旧版本库验证增量迁移，不触碰开发数据。"""
 
+
 from pathlib import Path
 import uuid
 
@@ -212,6 +213,55 @@ def test_status_default_migration_preserves_states_and_explicit_values(engine, l
         command.upgrade(config, "head")
         with migrated.connect() as connection:
             assert sorted(connection.execute(text("SELECT status FROM application")).scalars()) == sorted(states + ["Pending", "Accepted"])
+    finally:
+        settings.DATABASE_URL = previous
+        migrated.dispose()
+        with admin.connect() as connection:
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+def test_issue28_quota_migration_preserves_legacy_accounts_and_sessions(engine):
+    from app.core.config import settings
+    from app.users.security import hash_password
+
+    name = "csc4801_login_migration_" + uuid.uuid4().hex[:12]
+    admin = create_engine(engine.url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    migrated = create_engine(engine.url.set(database=name))
+    previous = settings.DATABASE_URL
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
+    def snapshot():
+        with migrated.connect() as connection:
+            return (
+                connection.execute(text('SELECT * FROM "user" ORDER BY id')).all(),
+                connection.execute(text("SELECT * FROM user_session ORDER BY id")).all(),
+            )
+    try:
+        with admin.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
+        settings.DATABASE_URL = engine.url.set(database=name).render_as_string(hide_password=False)
+        command.upgrade(config, "9d6e1a4b2c30")
+        with migrated.begin() as connection:
+            connection.execute(text(
+                'INSERT INTO "user"(id,email,hashed_password,role,created_at) '
+                "VALUES(:id,'legacy@example.com',:hashed,'candidate',now())"),
+                {"id": user_id, "hashed": hash_password("x")})
+            connection.execute(text(
+                "INSERT INTO user_session(id,user_id,token_hash,csrf_token,created_at,expires_at) "
+                "VALUES(:id,:user,'synthetic-token-hash','synthetic-csrf',now(),now()+interval '1 hour')"),
+                {"id": session_id, "user": user_id})
+        before = snapshot()
+        command.upgrade(config, "head")
+        assert "login_rate_limit" in inspect(migrated).get_table_names()
+        assert snapshot() == before
+        command.downgrade(config, "9d6e1a4b2c30")
+        assert "login_rate_limit" not in inspect(migrated).get_table_names()
+        assert snapshot() == before
+        command.upgrade(config, "head")
+        assert snapshot() == before
+        with migrated.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM login_rate_limit")).scalar_one() == 0
     finally:
         settings.DATABASE_URL = previous
         migrated.dispose()

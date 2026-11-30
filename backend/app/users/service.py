@@ -64,6 +64,69 @@ def authenticate_user(session: Session, email: str, password: str) -> User | Non
     return user
 
     
+LOGIN_ATTEMPTS_PER_WINDOW = 10
+LOGIN_WINDOW_SECONDS = 60
+
+
+def enforce_login_rate_limit(
+    request: Request, session: Session = Depends(get_db)
+) -> None:
+    """在认证前原子预留 IP 配额；跨进程共享，失败与成功都计数。"""
+    from ipaddress import ip_address
+    from math import ceil
+
+    from sqlalchemy import case, delete as sql_delete, func
+    from sqlalchemy.dialects.postgresql import insert
+    from app.users.model import LoginRateLimit
+
+    host = request.client.host if request.client else "unknown"
+    try:
+        host = ip_address(host).compressed
+    except ValueError:
+        host = "unknown"
+    key = hash_session_token("login:" + host)
+    table = LoginRateLimit.__table__
+    now = func.statement_timestamp()
+    expired = table.c.expires_at <= now
+    statement = insert(table).values(
+        client_hash=key,
+        attempts=1,
+        expires_at=now + datetime.timedelta(seconds=LOGIN_WINDOW_SECONDS),
+    ).on_conflict_do_update(
+        index_elements=[table.c.client_hash],
+        set_={
+            "attempts": case(
+                (expired, 1),
+                else_=func.least(table.c.attempts + 1, LOGIN_ATTEMPTS_PER_WINDOW + 1),
+            ),
+            "expires_at": case(
+                (expired, now + datetime.timedelta(seconds=LOGIN_WINDOW_SECONDS)),
+                else_=table.c.expires_at,
+            ),
+        },
+    ).returning(table.c.attempts, table.c.expires_at, now)
+    attempts, expires_at, observed_at = session.execute(statement).one()
+    # 单独提交，后续密码错误或认证事务回滚也不能退还配额。
+    session.commit()
+
+    # 预留事务已释放锁；批量回收只锁未被其他请求占用的过期记录。
+    stale = select(table.c.client_hash).where(
+        table.c.expires_at <= func.statement_timestamp()
+    ).limit(100).with_for_update(skip_locked=True)
+    session.execute(sql_delete(table).where(table.c.client_hash.in_(stale)))
+    session.commit()
+
+    if attempts > LOGIN_ATTEMPTS_PER_WINDOW:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many login attempts. Try again later.",
+            headers={
+                "Retry-After": str(max(1, ceil((expires_at - observed_at).total_seconds()))),
+                "Cache-Control": "no-store",
+            },
+        )
+
+
 def get_current_user_public(session: Session, curr_user: User) -> UserPublic:
     """只检查当前用户对应角色的资料是否存在，不返回资料内容。"""
     profile_model = (

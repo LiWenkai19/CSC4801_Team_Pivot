@@ -40,6 +40,8 @@ const zhCN = {
     'auth.emailPlaceholder': "输入邮箱",
     'auth.password': "密码",
     'auth.passwordPlaceholder': "输入密码",
+    'auth.passwordMinimum': "密码至少需要 8 个字符。",
+    'auth.tooManyAttempts': "登录尝试过于频繁，请稍后重试。",
     'auth.confirmPassword': "确认密码",
     'auth.passwordMismatch': "两次输入的密码不一致。",
     'auth.role': "角色",
