@@ -45,7 +45,7 @@ A valid finding **MUST** satisfy every condition below:
 - **Independent:** it is not a duplicate symptom of an already reported root cause. Search open and closed issues before filing.
 - **Safe:** it was found within the boundary in Section 0.
 
-File every finding through the GitHub Issue Form at [`templates/github/ISSUE_TEMPLATE/audit_bug_report.yml`](../.github/ISSUE_TEMPLATE/audit_bug_report.yml); every team **MUST** enable it in their repository. Missing a required field or reproduction makes the report invalid. One issue **SHOULD** describe one root cause; split only unrelated findings.
+File every finding using the GitHub Issue Form for the matching report type from the [audit issue forms](../.github/ISSUE_TEMPLATE/). Missing a required field or reproduction makes the report invalid. One issue **SHOULD** describe one root cause; split only unrelated findings.
 
 ### Report types
 
