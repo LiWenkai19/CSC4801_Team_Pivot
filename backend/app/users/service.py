@@ -25,6 +25,7 @@ from app.users.security import (
     hash_password,
     hash_session_token,
     new_random_token,
+    DUMMY_PASSWORD_HASH,
     tokens_equal,
     verify_password,
 )
@@ -54,6 +55,7 @@ def create_user(session: Session, user: UserCreate) -> User:
 def authenticate_user(session: Session, email: str, password: str) -> User | None:
     user : User | None  = get_user_by_email(session, email)
     if not user:
+        verify_password(password, DUMMY_PASSWORD_HASH)
         return None
 
     if not verify_password(password, user.hashed_password):
