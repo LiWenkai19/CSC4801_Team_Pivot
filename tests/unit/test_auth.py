@@ -68,6 +68,84 @@ def test_fp_auth_1_login_checks_actual_password(db, actors, result):
     assert service.authenticate_user(db, "missing@example.com", "correct") is None
 
 
+@pytest.mark.parametrize("account_exists", [False, True])
+def test_issue27_failed_login_always_verifies_one_password(
+    db, actors, result, monkeypatch, account_exists
+):
+    user = actors[0]
+    user.hashed_password = security.hash_password("known-correct-password")
+    db.exec.return_value = result(first=user if account_exists else None)
+    verified_hashes = []
+
+    def record_verification(password, hashed_password):
+        verified_hashes.append(hashed_password)
+        return security.verify_password(password, hashed_password)
+
+    monkeypatch.setattr(service, "verify_password", record_verification)
+
+    assert service.authenticate_user(db, user.email, "fixed-wrong-password") is None
+    assert len(verified_hashes) == 1
+    assert verified_hashes[0].startswith("$argon2id$")
+    assert verified_hashes[0].split("$")[1:4] == user.hashed_password.split("$")[1:4]
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_issue27_unknown_account_stays_unauthenticated_if_verification_succeeds(
+    db, monkeypatch
+):
+    verified_hashes = []
+
+    def accept_verification(password, hashed_password):
+        verified_hashes.append(hashed_password)
+        return True
+
+    monkeypatch.setattr(service, "verify_password", accept_verification)
+
+    assert service.authenticate_user(db, "missing@example.com", "synthetic") is None
+    assert verified_hashes == [security.DUMMY_PASSWORD_HASH]
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_issue27_unknown_account_reuses_hash_without_hashing_per_request(
+    db, monkeypatch
+):
+    def forbid_hashing(*args, **kwargs):
+        pytest.fail("Login must reuse the startup dummy hash")
+
+    monkeypatch.setattr(security.PasswordHasher, "hash", forbid_hashing)
+
+    for password in ("fixed-wrong-password-a", "fixed-wrong-password-b"):
+        assert service.authenticate_user(db, "missing@example.com", password) is None
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("account_exists", [False, True])
+def test_issue27_login_failures_keep_the_generic_response(
+    db, actors, result, monkeypatch, account_exists
+):
+    from app.db.session import get_db
+
+    user = actors[0]
+    user.hashed_password = security.hash_password("known-correct-password")
+    db.exec.return_value = result(first=user if account_exists else None)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/users/login",
+            json={"email": user.email, "password": "fixed-wrong-password"},
+        )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid credentials"}
+    assert "set-cookie" not in response.headers
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
 def test_fp_auth_2_salted_hash_and_password_verification():
     first, second = security.hash_password("same"), security.hash_password("same")
     assert (

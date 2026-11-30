@@ -6,6 +6,9 @@ from pwdlib.hashers.argon2 import Argon2Hasher
 
 PasswordHasher = PasswordHash((Argon2Hasher(),))
 
+# 启动时生成一次，未知账户也使用当前参数完成密码验证。
+DUMMY_PASSWORD_HASH = PasswordHasher.hash(secrets.token_urlsafe(32))
+
 
 def hash_password(password: str) -> str:
     """人类密码熵低，必须用 Argon2 这类加盐慢哈希抵抗暴力破解（FP-AUTH-2）。"""
