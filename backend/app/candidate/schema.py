@@ -24,6 +24,10 @@ def _reject_nul(value: str) -> str:
     """拒绝 PostgreSQL 文本列无法保存的 NUL 字符。"""
     if "\x00" in value:
         raise ValueError("Text cannot contain NUL characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("Text must be valid UTF-8") from None
     return value
 
 

@@ -82,6 +82,51 @@ def test_persisted_text_distinguishes_nul_from_unicode_and_literal_escape(schema
         assert getattr(schema.model_validate(data), field) == supplied
 
 
+ISSUE25_TEXT_FIELDS = [
+    (CandidateProfileCreate, {"display_name": "Name"}, "display_name"),
+    (CandidateProfileCreate, {"display_name": "Name"}, "resume_text"),
+    (CandidateProfileCreate, {"display_name": "Name"}, "skills"),
+    (EmployerProfileCreate, {"company_name": "Company"}, "company_name"),
+    (EmployerProfileCreate, {"company_name": "Company"}, "company_description"),
+    (ProfileUpdate, {"version": 1}, "display_name"),
+    (ProfileUpdate, {"version": 1}, "resume_text"),
+    (ProfileUpdate, {"version": 1}, "skills"),
+    (CompanyUpdate, {"version": 1}, "company_name"),
+    (CompanyUpdate, {"version": 1}, "company_description"),
+    (JobCreate, {"title": "Job", "description": "Description"}, "title"),
+    (JobCreate, {"title": "Job", "description": "Description"}, "description"),
+    (JobCreate, {"title": "Job", "description": "Description"}, "required_skills"),
+    (JobUpdate, {"version": 1}, "title"),
+    (JobUpdate, {"version": 1}, "description"),
+    (JobUpdate, {"version": 1}, "required_skills"),
+]
+
+
+@pytest.mark.parametrize("schema,payload,field", ISSUE25_TEXT_FIELDS)
+@pytest.mark.parametrize("bad", ["\ud800", "\udbff", "\udc00", "\udfff"],
+                         ids=["high-start", "high-end", "low-start", "low-end"])
+def test_issue25_text_rejects_surrogate_boundaries(schema, payload, field, bad):
+    value = "prefix" + bad + "suffix"
+    supplied = ["python", value] if field in {"skills", "required_skills"} else value
+    data = {**payload, field: supplied}
+    with pytest.raises(ValidationError) as caught:
+        schema.model_validate(data)
+    assert caught.value.errors()[0]["loc"][0] == field
+    assert data[field] == supplied
+
+
+@pytest.mark.parametrize("schema,payload,field", ISSUE25_TEXT_FIELDS)
+@pytest.mark.parametrize("value", [
+    "Résumé 中文 🙂\nLine\tend",
+    r"literal \ud800 and \udfff",
+    "scalar boundaries \ud7ff \ue000 \U0010ffff",
+    "control \x01\r\nend",
+])
+def test_issue25_valid_unicode_and_literal_escapes_keep_their_values(schema, payload, field, value):
+    supplied = ["python", value] if field in {"skills", "required_skills"} else value
+    assert getattr(schema.model_validate({**payload, field: supplied}), field) == supplied
+
+
 def test_fp_can_1_profile_read_and_partial_replace(db, actors, result):
     profile = CandidateProfile(
         user_id=actors[0].id, display_name="Original", resume_text="Old resume"

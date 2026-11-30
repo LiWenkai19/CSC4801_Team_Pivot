@@ -2,6 +2,7 @@
 
 import uuid
 
+
 import pytest
 
 
@@ -133,3 +134,75 @@ def test_profile_permission_matrix(client, account, job):
         ).status_code
         == 404
     )
+
+
+def _issue25_database_snapshot(engine):
+    from sqlalchemy import text
+    from sqlmodel import SQLModel
+    with engine.begin() as connection:
+        return {
+            table.name: connection.execute(text(
+                f"""SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb)
+                    FROM "{table.name}" t"""
+            )).scalar_one()
+            for table in SQLModel.metadata.sorted_tables
+        }
+
+
+@pytest.mark.parametrize("operation,field", [
+    ("candidate-create", "resume_text"), ("candidate-create", "skills"),
+    ("employer-create", "company_description"),
+    ("candidate-update", "resume_text"), ("candidate-update", "skills"),
+    ("employer-update", "company_description"),
+    ("job-create", "description"), ("job-create", "required_skills"),
+    ("job-update", "description"), ("job-update", "required_skills"),
+])
+@pytest.mark.parametrize("bad", ["\ud800", "\udbff", "\udc00", "\udfff"],
+                         ids=["high-start", "high-end", "low-start", "low-end"])
+def test_issue25_invalid_wire_text_returns_422_without_database_changes(
+    client, account, job, engine, operation, field, bad
+):
+    import json
+    role = "candidate" if operation.startswith("candidate") else "employer"
+    identity, _ = account(role, complete=not operation.endswith("-create") or operation=="job-create")
+    method = "POST" if operation.endswith("-create") else "PATCH"
+    if operation == "candidate-create":
+        path, payload = "/users/candidate/profile", {"display_name": "Candidate"}
+    elif operation == "employer-create":
+        path, payload = "/users/employer/profile", {"company_name": "Company"}
+    elif operation == "candidate-update":
+        path = "/candidate/profile"
+        payload = {"version": client.get(path, headers=identity).json()["version"]}
+    elif operation == "employer-update":
+        path = "/employer/company"
+        payload = {"version": client.get(path, headers=identity).json()["version"]}
+    elif operation == "job-create":
+        path, payload = "/employer/jobs", {"title": "Good title", "description": "Good description"}
+    else:
+        posting = job(identity)
+        path, payload = "/employer/jobs/" + posting["id"], {"version": posting["version"]}
+    value = "ordinary" + bad + "text"
+    payload[field] = ["python", value] if field in {"skills", "required_skills"} else value
+    before = _issue25_database_snapshot(engine)
+    response = client.request(method, path, headers={**identity, "Content-Type": "application/json"},
+                              content=json.dumps(payload, ensure_ascii=True).encode("ascii"))
+    assert response.status_code == 422
+    assert "input" not in str(response.json())
+    assert any(error["loc"][:2] == ["body", field] for error in response.json()["detail"])
+    assert _issue25_database_snapshot(engine) == before
+
+
+@pytest.mark.parametrize("role", ["candidate", "employer"])
+def test_issue25_valid_json_surrogate_pairs_and_literal_escapes_round_trip(client, account, role):
+    import json
+    identity, _ = account(role)
+    value = "Résumé 中文 🙂\n" + r"literal \ud800"
+    path = "/candidate/profile" if role == "candidate" else "/employer/company"
+    field = "resume_text" if role == "candidate" else "company_description"
+    before = client.get(path, headers=identity).json()
+    encoded = json.dumps({"version": before["version"], field: value}, ensure_ascii=True).encode("ascii")
+    assert b"\\ud83d\\ude42" in encoded
+    changed = client.patch(path, headers={**identity, "Content-Type": "application/json"}, content=encoded)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()[field] == value
+    assert client.get(path, headers=identity).json()[field] == value
