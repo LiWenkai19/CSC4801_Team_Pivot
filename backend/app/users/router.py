@@ -24,6 +24,7 @@ from app.users.service import (
     create_candidate_profile,
     get_current_user_public,
     create_session,
+    enforce_login_rate_limit,
     require_candidate,
     require_csrf,
     require_employer,
@@ -70,7 +71,10 @@ def register_user(
     _set_auth_cookies(response, token, row, remember_me=False)
     return AuthResponse(user=get_current_user_public(session, new_user))
         
-@user_router.post("/login", response_model=AuthResponse, responses=error_responses(400, 401))
+@user_router.post(
+    "/login", response_model=AuthResponse, responses=error_responses(400, 401, 429),
+    dependencies=[Depends(enforce_login_rate_limit)],
+)
 def login(
     self_user: UserLogin, response: Response, session: Session = Depends(get_db)
 ) -> AuthResponse:

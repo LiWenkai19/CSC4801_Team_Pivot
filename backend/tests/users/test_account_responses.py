@@ -48,6 +48,7 @@ def client(monkeypatch):
     from app.users.model import User
     from app.users.schema import UserPublic
     from app.users.service import (
+        enforce_login_rate_limit,
         get_current_user_public,
         require_candidate,
         require_employer,
@@ -82,6 +83,8 @@ def client(monkeypatch):
         return get_current_user_public(session, curr_user)
 
     app.dependency_overrides[get_db] = test_db
+    # 本文件使用 SQLite 验证账户行为；共享配额另在 PostgreSQL 集成测试验证。
+    app.dependency_overrides[enforce_login_rate_limit] = lambda: None
     try:
         with TestClient(app) as test_client:
             # Cookie 已在响应对象上解析完毕；清空客户端 Cookie 罐，
@@ -226,7 +229,7 @@ def test_employer_profile_is_saved_for_current_user(client, description):
 
     auth = auth_of(client.post(
         "/users/register",
-        json={"email": "employer@example.com", "password": "demo", "role": "employer"},
+        json={"email": "employer@example.com", "password": "demo-password", "role": "employer"},
     ))
     payload = {"company_name": " Demo Company "}
     if description is not None:
@@ -257,7 +260,7 @@ def test_employer_profile_duplicate_does_not_overwrite(client):
 
     auth = auth_of(client.post(
         "/users/register",
-        json={"email": "employer@example.com", "password": "demo", "role": "employer"},
+        json={"email": "employer@example.com", "password": "demo-password", "role": "employer"},
     ))
     headers = auth["headers"]
     assert (
@@ -290,7 +293,7 @@ def test_employer_profile_rejects_invalid_fields_without_writing(client, payload
 
     auth = auth_of(client.post(
         "/users/register",
-        json={"email": "employer@example.com", "password": "demo", "role": "employer"},
+        json={"email": "employer@example.com", "password": "demo-password", "role": "employer"},
     ))
     response = client.post(
         "/users/employer/profile",
@@ -305,7 +308,7 @@ def test_employer_profile_rejects_invalid_fields_without_writing(client, payload
 def register_profile_user(client, role="candidate", email="candidate@example.com"):
     """注册隔离演示用户并返回真实接口签发的认证信息。"""
     response = client.post(
-        "/users/register", json={"email": email, "password": "demo", "role": role}
+        "/users/register", json={"email": email, "password": "demo-password", "role": role}
     )
     assert response.status_code == 200
     return auth_of(response)
@@ -339,7 +342,7 @@ def test_me_refreshes_profile_status_after_creating_minimal_profile(client, role
     assert after.json() == auth["user"] | {"profile_completed": True}
 
     logged_in = client.post(
-        "/users/login", json={"email": auth["user"]["email"], "password": "demo"}
+        "/users/login", json={"email": auth["user"]["email"], "password": "demo-password"}
     )
     assert logged_in.status_code == 200
     assert set(logged_in.json()) == {"user"}
@@ -644,7 +647,7 @@ def test_employer_profile_requires_authenticated_employer(client, identity):
             "/users/register",
             json={
                 "email": "candidate@example.com",
-                "password": "demo",
+                "password": "demo-password",
                 "role": "candidate",
             },
         ))
@@ -669,7 +672,7 @@ def test_employer_profile_ignores_client_supplied_owner(client):
                 "/users/register",
                 json={
                     "email": f"{name}@example.com",
-                    "password": "demo",
+                    "password": "demo-password",
                     "role": "employer",
                 },
             ))
@@ -699,7 +702,7 @@ def test_employer_profile_rolls_back_failed_commit(client, monkeypatch):
 
     auth = auth_of(client.post(
         "/users/register",
-        json={"email": "employer@example.com", "password": "demo", "role": "employer"},
+        json={"email": "employer@example.com", "password": "demo-password", "role": "employer"},
     ))
     with Session(client.app.state.test_engine) as session:
         user = session.get(User, uuid.UUID(auth["user"]["id"]))
@@ -733,7 +736,7 @@ def test_session_cookie_is_httponly_and_csrf_cookie_is_readable(client):
     """会话 Cookie 对 JS 不可见；CSRF Cookie 需要被前端读取。两者都带 SameSite=Lax。"""
     response = client.post(
         "/users/register",
-        json={"email": "candidate@example.com", "password": "demo", "role": "candidate"},
+        json={"email": "candidate@example.com", "password": "demo-password", "role": "candidate"},
     )
     cookies = _set_cookie_headers(response)
     assert "httponly" in cookies["session"]
@@ -744,7 +747,7 @@ def test_session_cookie_is_httponly_and_csrf_cookie_is_readable(client):
 
 def test_remember_me_controls_cookie_persistence(client):
     """未勾选"记住我"为浏览器会话 Cookie；勾选后保留 30 天。"""
-    credentials = {"email": "candidate@example.com", "password": "demo"}
+    credentials = {"email": "candidate@example.com", "password": "demo-password"}
     client.post("/users/register", json=credentials | {"role": "candidate"})
 
     short = client.post("/users/login", json=credentials | {"remember_me": False})
@@ -757,7 +760,7 @@ def test_each_login_creates_a_new_session_stored_only_as_hash(client):
     """每次登录换新会话 ID（防会话固定）；库里只有哈希，查不到 Cookie 原文。"""
     from app.users.model import UserSession
 
-    credentials = {"email": "candidate@example.com", "password": "demo"}
+    credentials = {"email": "candidate@example.com", "password": "demo-password"}
     first = auth_of(
         client.post("/users/register", json=credentials | {"role": "candidate"})
     )["headers"]["Cookie"]

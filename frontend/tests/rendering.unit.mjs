@@ -62,3 +62,27 @@ test('skill picker label points to the actual input', () => {
     assert(html.includes('aria-label="Selected Skills"'));
     assert(html.includes('aria-label="Remove Python"'));
 });
+
+test('issue 28 registration renders the eight-character policy on both password fields', () => {
+    sourceModules.set(path.join(src, 'contexts/AuthContext.tsx'), {
+        exports: {useAuth: () => ({register: async () => '/', loading: false})},
+    });
+    const RegisterPage = loadSource(path.join(src, 'pages/users/RegisterPage.tsx')).default;
+    const {MemoryRouter} = require('react-router-dom');
+    const html = renderToStaticMarkup(React.createElement(MemoryRouter, null,
+        React.createElement(LanguageProvider, null, React.createElement(RegisterPage))));
+    assert.equal((html.match(/minLength="8"/gi) || []).length, 2);
+    assert(html.includes('aria-describedby="register-password-hint"'));
+    assert(html.includes('Use at least 8 characters for your password.'));
+});
+
+test('issue 28 rate limit feedback is explicit in both languages', () => {
+    const {ApiError} = loadSource(path.join(src, 'api/common_api.ts'));
+    const {apiFeedback} = loadSource(path.join(src, 'i18n/apiFeedback.ts'));
+    const key = apiFeedback(new ApiError('Too many login attempts. Try again later.', 429), 'auth.loginFailed');
+    assert.equal(key, 'auth.tooManyAttempts');
+    const en = loadSource(path.join(src, 'i18n/en-US.ts'));
+    const zh = loadSource(path.join(src, 'i18n/zh-CN.ts'));
+    assert(JSON.stringify(en).includes('Please try again later.'));
+    assert(JSON.stringify(zh).includes('登录尝试过于频繁'));
+});

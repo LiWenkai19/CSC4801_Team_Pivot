@@ -42,7 +42,7 @@ def test_fp_auth_1_duplicate_identifier_is_rejected(db, actors, result):
     db.exec.return_value = result(first=actors[0])
     with pytest.raises(ValueError, match="User already exists"):
         service.create_user(
-            db, UserCreate(email=actors[0].email, password="test", role=Role.Candidate)
+            db, UserCreate(email=actors[0].email, password="test-password", role=Role.Candidate)
         )
     db.add.assert_not_called()
     db.commit.assert_not_called()
@@ -52,7 +52,7 @@ def test_fp_auth_1_duplicate_identifier_is_rejected(db, actors, result):
     "field,value", [("email", "invalid"), ("password", ""), ("role", "admin")]
 )
 def test_fp_auth_1_invalid_registration(field, value):
-    payload = dict(email="normal@example.com", password="test", role="candidate")
+    payload = dict(email="normal@example.com", password="test-password", role="candidate")
     payload[field] = value
     with pytest.raises(ValidationError):
         UserCreate(**payload)
@@ -263,7 +263,7 @@ def test_fp_auth_3_openapi_documents_actual_error_shapes():
     schema = app.openapi()
     account_codes = {
         ("/users/register", "post"): (400,),
-        ("/users/login", "post"): (400, 401),
+        ("/users/login", "post"): (400, 401, 429),
         ("/users/logout", "post"): (401, 403),
         ("/users/me", "get"): (401,),
         ("/users/candidate/profile", "post"): (401, 403, 409),

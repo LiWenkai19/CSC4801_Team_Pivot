@@ -134,3 +134,16 @@ class UserSession(SQLModel, table=True):
 
     # 加载会话时用内连接一并取回账户：认证只需一次查询；账户已删除的会话查不到。
     user: User = Relationship(sa_relationship_kwargs={"lazy": "joined", "innerjoin": True})
+
+
+class LoginRateLimit(SQLModel, table=True):
+    """登录来源配额；不存邮箱、明文 IP 或密码，过期后可回收。"""
+
+    __tablename__ = "login_rate_limit"  # type: ignore
+    __table_args__ = (CheckConstraint("attempts > 0", name="ck_login_rate_limit_attempts"),)
+
+    client_hash: str = Field(primary_key=True, max_length=64)
+    attempts: int = Field(nullable=False)
+    expires_at: datetime.datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, index=True),
+    )

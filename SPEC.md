@@ -144,6 +144,14 @@ erDiagram
 
 ## Authentication and Authorization
 
+### Login throttling and new-account password policy (#28)
+
+New registrations require at least **8 Unicode characters** in the password (no trimming or composition rules); shorter passwords return 422 before any account or session is created. Existing accounts can still log in with their original passwords, including shorter legacy passwords.
+
+Before credential verification, a shared PostgreSQL counter admits at most **10 login attempts per source IP in a 60-second window**, starting with the first admitted attempt. Successful logins and parsed requests with invalid fields also consume the budget. Further requests return 429 with a generic message and an integer Retry-After in seconds, without verifying a password or creating a session. Rejected attempts do not extend the window; a fresh window is available after expiry. This quota is independent of account email/existence and persists across backend restarts and workers. Expired counter rows are reclaimed in batches of at most 100 per request.
+
+The client address comes from the ASGI connection, never directly from request headers. In Docker, nginx overwrites X-Forwarded-For with its peer address, and uvicorn trusts forwarded addresses only from 127.0.0.1. Keep the backend bound to loopback behind nginx; an additional reverse proxy requires an explicit trusted-address configuration. Clients sharing an IP share the quota. This bounds attempts from one source; it is not a guarantee against distributed attacks. The UI displays a retry message on 429.
+
 ### User Login and Session Lifecycle
 
 1. **Check credentials.** The browser sends `email`, `password`, and the optional `remember_me` flag as JSON to `/api/users/login`. FastAPI handles the request at `POST /users/login` and validates it with `UserLogin`. `authenticate_user` looks up the account by email and uses `pwdlib` to verify the stored salted Argon2 password hash. An unknown email or incorrect password returns the same `401 Invalid credentials` response. Invalid request fields return `422`.

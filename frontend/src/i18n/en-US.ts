@@ -42,6 +42,8 @@ const enUS = {
     'auth.emailPlaceholder': "Enter your email",
     'auth.password': "Password",
     'auth.passwordPlaceholder': "Enter your password",
+    'auth.passwordMinimum': "Use at least 8 characters for your password.",
+    'auth.tooManyAttempts': "Too many login attempts. Please try again later.",
     'auth.confirmPassword': "Confirm Password",
     'auth.passwordMismatch': "The passwords do not match.",
     'auth.role': "Role",

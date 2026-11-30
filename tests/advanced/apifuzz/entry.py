@@ -94,7 +94,7 @@ MAX_EXAMPLES_PER_FAILURE = 3
 
 PUBLIC_EXPECTED: dict[tuple[str, str], frozenset[int]] = {
     ("POST", "/users/register"): frozenset({200, 400, 422}),
-    ("POST", "/users/login"): frozenset({200, 400, 401, 422}),
+    ("POST", "/users/login"): frozenset({200, 400, 401, 422, 429}),
 }
 ANONYMOUS_PROTECTED = frozenset({401, 422})
 WRONG_ROLE = frozenset({403})

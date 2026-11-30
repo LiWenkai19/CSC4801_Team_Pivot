@@ -40,7 +40,7 @@ class UserCreate(SQLModel):
     model_config = {"extra": "forbid"}
 
     email: EmailStr
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=8)
     role: Role
 
 
