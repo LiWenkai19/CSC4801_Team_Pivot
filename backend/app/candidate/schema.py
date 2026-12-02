@@ -9,7 +9,7 @@ from sqlmodel import SQLModel
 
 from app.employer.model import ApplicationStatus
 from app.employer.schema import BookingPublic as EmployerBookingPublic, JobPublic
-from app.users.schema import NonBlankName, ResourceVersion
+from app.users.schema import NonBlankName, ResourceVersion, SkillName
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -53,7 +53,7 @@ class ProfileUpdate(RequestSchema):
     version: ResourceVersion
     display_name: Annotated[NonBlankName, AfterValidator(_reject_nul)] | None = None
     resume_text: ProfileText | None = None
-    skills: list[ProfileText] | None = None
+    skills: list[SkillName] | None = None
 
     @field_validator("*", mode="before")
     @classmethod

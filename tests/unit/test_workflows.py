@@ -27,6 +27,54 @@ from app.users.model import CandidateProfile, EmployerProfile
 from app.users.schema import CandidateProfileCreate, EmployerProfileCreate
 
 
+ISSUE33_SKILL_SCHEMAS = [
+    (CandidateProfileCreate, {"display_name": "Candidate"}, "skills"),
+    (ProfileUpdate, {"version": 1}, "skills"),
+    (JobCreate, {"title": "Job", "description": "Description"}, "required_skills"),
+    (JobUpdate, {"version": 1}, "required_skills"),
+]
+
+
+@pytest.mark.parametrize("schema,payload,field", ISSUE33_SKILL_SCHEMAS)
+@pytest.mark.parametrize("value", [
+    "a" * 257,
+    "界" * 257,
+    "🙂" * 257,
+    "İ" * 129,
+    "valid" * 2000,
+], ids=["ascii-over-boundary", "cjk-over-boundary", "emoji-over-boundary",
+        "lowercase-expands-over-boundary", "reported-length"])
+def test_issue33_oversized_skills_are_rejected_at_every_write_schema(schema, payload, field, value):
+    data = {**payload, field: ["python", value]}
+    with pytest.raises(ValidationError) as caught:
+        schema.model_validate(data)
+    assert caught.value.errors()[0]["loc"] == (field, 1)
+    assert "256" in caught.value.errors()[0]["msg"]
+    assert data[field] == ["python", value]
+
+
+@pytest.mark.parametrize("schema,payload,field", ISSUE33_SKILL_SCHEMAS)
+@pytest.mark.parametrize("value", [
+    "a" * 255, "a" * 256, "界" * 256, "🙂" * 256,
+    "İ" * 128, " \t" + "A" * 256 + "\n ", " " * 1000, "",
+], ids=["below-boundary", "at-boundary", "cjk-boundary", "emoji-boundary",
+        "lowercase-expansion-boundary", "padded-boundary", "blank", "empty"])
+def test_issue33_supported_skills_preserve_normalization_inputs(schema, payload, field, value):
+    # Existing services retain responsibility for normalization and empty removal.
+    supplied = [" PYTHON ", value, "python"]
+    assert getattr(schema.model_validate({**payload, field: supplied}), field) == supplied
+
+
+def test_issue33_skill_limit_does_not_limit_resume_or_descriptions():
+    text = "界🙂" * 5000
+    assert CandidateProfileCreate(display_name="Candidate", resume_text=text).resume_text == text
+    assert ProfileUpdate(version=1, resume_text=text).resume_text == text
+    assert EmployerProfileCreate(company_name="Company", company_description=text).company_description == text
+    assert CompanyUpdate(version=1, company_description=text).company_description == text
+    assert JobCreate(title="Job", description=text).description == text
+    assert JobUpdate(version=1, description=text).description == text
+
+
 @pytest.mark.parametrize("field,value,location", [
     ("display_name", "\x00Leading", ("display_name",)),
     ("display_name", "Trailing\x00", ("display_name",)),

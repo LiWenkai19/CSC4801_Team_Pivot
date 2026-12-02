@@ -308,6 +308,8 @@ The candidate workspace uses a sidebar with **Recommended Jobs**, **My Applicati
 
 **Skill storage.** PostgreSQL stores one normalized skill per row in `candidate_skill(candidate_id, name)` and `job_skill(job_id, name)`. Each table uses both columns as its primary key to keep skill names unique within a candidate profile or job. [Candidate model](backend/app/users/model.py) · [Job model](backend/app/employer/model.py)
 
+Each skill name may contain at most 256 Unicode code points after trimming surrounding whitespace and converting to lowercase. Candidate profile creation/updates and job creation/updates return `422` for an overlong skill before writing to the database. Normalization still removes empty values and duplicates. This bound applies only to individual skills, not resumes or descriptions. A normalized name uses at most 1,024 UTF-8 bytes, keeping it within the PostgreSQL composite primary-key index limit. [Shared skill validation](backend/app/users/schema.py)
+
 **Skill suggestions.** The candidate profile and employer job forms share a catalog of 1,260 predefined skills across fields such as software engineering, finance, healthcare, and education. Typing searches the catalog by case-insensitive substring and shows up to eight suggestions, excluding skills already selected. Users can choose a suggestion or add a custom skill. Shared names help candidates and employers enter consistent skill tags for exact matching. The UI restores catalog spellings such as `Python` when displaying stored names. [Skill catalog](frontend/src/components/skills/skillCatalog.ts) · [Skill picker](frontend/src/components/skills/SkillTagPicker.tsx)
 
 ## Interview Scheduling and Booking Transaction
