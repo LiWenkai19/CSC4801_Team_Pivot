@@ -8,7 +8,7 @@ from pydantic import AfterValidator, ConfigDict, field_validator
 from sqlmodel import Field, SQLModel
 
 from app.employer.model import ApplicationStatus
-from app.users.schema import DatabaseText, NonBlankName, ResourceVersion
+from app.users.schema import DatabaseText, NonBlankName, ResourceVersion, SkillName
 
 
 def _require_non_blank(value: str) -> str:
@@ -63,7 +63,7 @@ class JobCreate(RequestSchema):
 
     title: NonBlankName
     description: NonBlankText
-    required_skills: list[DatabaseText] = Field(default_factory=list)
+    required_skills: list[SkillName] = Field(default_factory=list)
 
 
 class JobUpdate(PartialUpdateSchema):
@@ -72,7 +72,7 @@ class JobUpdate(PartialUpdateSchema):
     version: ResourceVersion
     title: NonBlankName | None = None
     description: NonBlankText | None = None
-    required_skills: list[DatabaseText] | None = None
+    required_skills: list[SkillName] | None = None
 
 
 class JobPublic(SQLModel):

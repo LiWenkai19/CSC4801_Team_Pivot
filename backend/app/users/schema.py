@@ -19,6 +19,16 @@ def _reject_nul(value: str) -> str:
 
 
 DatabaseText = Annotated[str, AfterValidator(_reject_nul)]
+
+
+def _validate_skill_length(value: str) -> str:
+    """规范化后的技能最多 256 字符，确保多字节文本也适合主键索引。"""
+    if len(value.strip().lower()) > 256:
+        raise ValueError("Skill names must be at most 256 characters after normalization")
+    return value
+
+
+SkillName = Annotated[DatabaseText, AfterValidator(_validate_skill_length)]
 NonBlankName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1),
@@ -76,7 +86,7 @@ class CandidateProfileCreate(SQLModel):
 
     display_name: NonBlankName
     resume_text: DatabaseText = ""
-    skills: list[DatabaseText] = Field(default_factory=list)
+    skills: list[SkillName] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod

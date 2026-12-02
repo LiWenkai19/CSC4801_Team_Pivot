@@ -206,3 +206,89 @@ def test_issue25_valid_json_surrogate_pairs_and_literal_escapes_round_trip(clien
     assert changed.status_code == 200, changed.text
     assert changed.json()[field] == value
     assert client.get(path, headers=identity).json()[field] == value
+
+
+def _issue33_write_fixture(client, account, job, operation):
+    role = "candidate" if operation.startswith("candidate") else "employer"
+    identity, _ = account(role, complete=operation != "candidate-create")
+    field = "skills" if role == "candidate" else "required_skills"
+    if operation == "candidate-create":
+        path, payload, method = "/users/candidate/profile", {"display_name": "Candidate"}, "POST"
+    elif operation == "candidate-update":
+        path = "/candidate/profile"
+        payload, method = {"version": client.get(path, headers=identity).json()["version"]}, "PATCH"
+    elif operation == "job-create":
+        path = "/employer/jobs"
+        payload, method = {"title": "Job", "description": "Description"}, "POST"
+    else:
+        posting = job(identity)
+        path = "/employer/jobs/" + posting["id"]
+        payload, method = {"version": posting["version"]}, "PATCH"
+    return identity, method, path, payload, field
+
+
+@pytest.mark.parametrize("operation", ["candidate-create", "candidate-update", "job-create", "job-update"])
+@pytest.mark.parametrize("value", ["a" * 257, "界" * 257, "🙂" * 257, "İ" * 129],
+                         ids=["ascii", "cjk", "emoji", "lowercase-expansion"])
+def test_issue33_oversized_skill_returns_422_before_any_database_change(
+    client, account, job, engine, operation, value
+):
+    identity, method, path, payload, field = _issue33_write_fixture(client, account, job, operation)
+    before = _issue25_database_snapshot(engine)
+    response = client.request(method, path, headers=identity, json={**payload, field: ["python", value]})
+    assert response.status_code == 422, response.text
+    assert any(error["loc"] == ["body", field, 1] and "256" in error["msg"]
+               for error in response.json()["detail"])
+    assert all("input" not in error for error in response.json()["detail"])
+    assert _issue25_database_snapshot(engine) == before
+
+
+@pytest.mark.parametrize("operation", ["candidate-create", "candidate-update", "job-create", "job-update"])
+@pytest.mark.parametrize("value,normalized", [
+    ("A" * 256, "a" * 256),
+    ("界" * 256, "界" * 256),
+    ("🙂" * 256, "🙂" * 256),
+    ("İ" * 128, "i\u0307" * 128),
+    (" \t" + "A" * 256 + "\n ", "a" * 256),
+], ids=["ascii-boundary", "cjk-boundary", "emoji-boundary", "lowercase-boundary", "padded-boundary"])
+def test_issue33_normalized_boundary_skills_persist_at_every_write_path(
+    client, account, job, operation, value, normalized
+):
+    identity, method, path, payload, field = _issue33_write_fixture(client, account, job, operation)
+    response = client.request(method, path, headers=identity,
+                              json={**payload, field: [" PYTHON ", value, "python", " ", value]})
+    assert response.status_code == (201 if method == "POST" else 200), response.text
+    expected = sorted(["python", normalized])
+    assert response.json()[field] == expected
+    read_path = "/candidate/profile" if field == "skills" else "/employer/jobs/" + response.json()["id"]
+    assert client.get(read_path, headers=identity).json()[field] == expected
+
+
+@pytest.mark.parametrize("operation", ["candidate-create", "candidate-update", "job-create", "job-update"])
+def test_issue33_reported_incompressible_skill_is_rejected_without_writes(
+    client, account, job, engine, operation
+):
+    import base64
+    import random
+
+    # Fixed entropy reproduces the reported index-capacity trigger, rather than a compressible repeated value.
+    value = base64.urlsafe_b64encode(random.Random(33).randbytes(7500)).decode("ascii")
+    assert len(value) == 10000
+    identity, method, path, payload, field = _issue33_write_fixture(client, account, job, operation)
+    before = _issue25_database_snapshot(engine)
+    response = client.request(method, path, headers=identity, json={**payload, field: [value]})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", field, 0]
+    assert _issue25_database_snapshot(engine) == before
+
+
+def test_issue33_boundary_skill_remains_available_to_matching(client, account, job):
+    skill = "界" * 256
+    candidate, _ = account(skills=[" " + skill + " ", skill, ""])
+    employer, _ = account("employer")
+    posting = job(employer, required_skills=[skill, skill])
+    response = client.get("/candidate/jobs", headers=candidate)
+    assert response.status_code == 200
+    matched = next(row for row in response.json() if row["id"] == posting["id"])
+    assert matched["match_score"] == 100
+    assert matched["required_skills"] == [skill]
