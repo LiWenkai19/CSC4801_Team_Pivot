@@ -54,6 +54,51 @@ def test_fp_sched_1_invalid_slots(payload):
         SlotCreate(**payload)
 
 
+@pytest.mark.parametrize("timestamp", [
+    "2031-02-02T11:00:00+01:75",
+    "2031-02-03T11:00:00+01:00:30",
+])
+def test_issue43_reported_malformed_offsets_are_rejected(timestamp):
+    with pytest.raises(ValidationError):
+        SlotCreate(starts_at=timestamp)
+
+
+@pytest.mark.parametrize("offset", [
+    "+00:60", "-00:60", "+23:60", "-23:60", "+0175", "-0175",
+    "+01:00:00", "-01:00:30", "+010030", "-010030", "+01:00.5", "-01:00:00.000001",
+])
+def test_issue43_offset_boundaries_and_seconds_extensions_are_rejected(offset):
+    with pytest.raises(ValidationError):
+        SlotCreate(starts_at="2031-02-10T11:00:00" + offset)
+
+
+@pytest.mark.parametrize(("offset", "expected"), [
+    ("Z", "2031-02-10T11:00:00Z"),
+    ("+00:00", "2031-02-10T11:00:00Z"),
+    ("-00:00", "2031-02-10T11:00:00Z"),
+    ("+02:15", "2031-02-10T08:45:00Z"),
+    ("-05:45", "2031-02-10T16:45:00Z"),
+    ("+23:59", "2031-02-09T11:01:00Z"),
+    ("-23:59", "2031-02-11T10:59:00Z"),
+    ("+01", "2031-02-10T10:00:00Z"),
+    ("-05", "2031-02-10T16:00:00Z"),
+    ("+0215", "2031-02-10T08:45:00Z"),
+    ("-0545", "2031-02-10T16:45:00Z"),
+    ("+0000", "2031-02-10T11:00:00Z"),
+])
+def test_issue43_valid_offset_forms_keep_exact_utc_conversion(offset, expected):
+    payload = SlotCreate(starts_at="2031-02-10T11:00:00" + offset)
+    assert payload.starts_at == datetime.fromisoformat(expected)
+    assert payload.starts_at.tzinfo is timezone.utc
+
+
+def test_issue43_clock_fractions_and_basic_datetime_remain_supported():
+    expected = datetime(2031, 2, 10, 8, 45, 0, 123456, tzinfo=timezone.utc)
+    assert SlotCreate(starts_at="2031-02-10T11:00:00.123456+02:15").starts_at == expected
+    assert SlotCreate(starts_at="20310210T110000.123456+0215").starts_at == expected
+    assert SlotCreate(starts_at="2031-02-10T11:00:00,123456+02:15").starts_at == expected
+
+
 @pytest.mark.parametrize(
     "start", ["2030-04-30T23:59:59Z", "2030-05-01T00:00:00Z", "9999-12-31T23:59:59Z"]
 )
