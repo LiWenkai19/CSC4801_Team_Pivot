@@ -1049,6 +1049,8 @@ def test_pemp3_status_change_requires_a_live_owned_job(db, actors, result):
 
 def test_pemp3_applicant_list_skips_rows_without_a_profile(db, actors, result):
     """Kills es057 es058 es060 es062 (FP-EMP-3: only real candidates are listed)."""
+    from types import SimpleNamespace
+    from sqlalchemy.dialects import postgresql
 
     job = Job(employer_id=actors[1].id, title="Job", description="D")
     ann = uuid4()
@@ -1083,19 +1085,23 @@ def test_pemp3_applicant_list_skips_rows_without_a_profile(db, actors, result):
         return None
 
     db.get.side_effect = get
-    db.exec.side_effect = [
-        result(rows=["python"]),
-        result(rows=applications),
-        result(rows=["python"]),
-        result(first=None),
-    ]
+    application = applications[1]
+    db.exec.return_value = result(rows=[SimpleNamespace(
+        application_id=application.id, version=application.version, candidate_id=ann,
+        display_name=profiles[ann].display_name, email=accounts[ann].email,
+        status=application.status, skill="python", required_skill="python",
+        booking_id=None, slot_id=None, starts_at=None, ends_at=None,
+    )])
     rows = employer.list_job_applicants(db, actors[1], job.id)
     assert [row.candidate_id for row in rows] == [ann]
     assert rows[0].match_score == 100 and rows[0].display_name == "Ann"
-    calls = [call.args[0] for call in db.exec.call_args_list]
-    expect_equality(calls[0], "job_skill.job_id")
-    expect_equality(calls[1], "application.job_id")
-    expect_equality(calls[2], "candidate_skill.candidate_id")
+    query = db.exec.call_args.args[0]
+    expect_equality(query, "application.job_id")
+    sql = str(query.compile(dialect=postgresql.dialect()))
+    assert "JOIN candidate_profile ON candidate_profile.user_id = application.candidate_id" in sql
+    assert 'JOIN "user" ON "user".id = application.candidate_id' in sql
+    assert "LEFT OUTER JOIN candidate_profile" not in sql
+    assert 'LEFT OUTER JOIN "user"' not in sql
 
 
 def test_pemp3_booking_lookup_is_application_scoped(db, actors, result):

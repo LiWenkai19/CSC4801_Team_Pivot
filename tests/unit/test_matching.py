@@ -59,9 +59,9 @@ def test_fp_can_2_recommendations_preserve_fields_and_rank_all_jobs(db, actors, 
     assert "is_deleted IS false" in str(query)
 
 
-def test_fp_match_1_employer_ties_use_name_then_stable_id(
-    db, actors, result, monkeypatch
-):
+def test_fp_match_1_employer_ties_use_name_then_stable_id(db, actors, result):
+    from types import SimpleNamespace
+
     job = Job(employer_id=actors[1].id, title="Job", description="Description")
     profiles = {
         UUID(int=i): CandidateProfile(user_id=UUID(int=i), display_name=name)
@@ -79,12 +79,16 @@ def test_fp_match_1_employer_ties_use_name_then_stable_id(
     applications = [Application(candidate_id=i, job_id=job.id) for i in profiles]
     records = {Job: {job.id: job}, CandidateProfile: profiles, User: accounts}
     db.get.side_effect = lambda model, ident: records[model].get(ident)
-    db.exec.side_effect = [
-        result(rows=["python"]),
-        result(rows=applications),
-        *[result(rows=["python"]) for _ in applications],
-    ]
-    monkeypatch.setattr(employer, "_booking_public", lambda session, ident: None)
+    db.exec.return_value = result(rows=[
+        SimpleNamespace(
+            application_id=application.id, version=application.version,
+            candidate_id=application.candidate_id,
+            display_name=profiles[application.candidate_id].display_name,
+            email=accounts[application.candidate_id].email, status=application.status,
+            skill="python", required_skill="python", booking_id=None, slot_id=None,
+            starts_at=None, ends_at=None,
+        ) for application in applications
+    ])
     rows = employer.list_job_applicants(db, actors[1], job.id)
     assert [row.candidate_id.int for row in rows] == [1, 2, 3]
     assert all(row.email == accounts[row.candidate_id].email for row in rows)

@@ -241,3 +241,171 @@ def test_fp_emp_3_applicant_list_owner_only(
     )
     assert listed.status_code == 200
     assert "resume_text" not in listed.text
+
+
+def test_issue40_applicant_score_uses_one_committed_snapshot(
+    client, engine, db, make_employer, make_candidate, make_job, make_application
+):
+    """A real PostgreSQL lock exposes mixed-read scoring without changing services."""
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+    from app.candidate.router import candidate_router
+
+    client.app.include_router(candidate_router)
+    employer = make_employer()
+    candidate = make_candidate(name="Snapshot Alice", skills=["sql"])
+    job = make_job(employer, required_skills=["rust"])
+    application = make_application(candidate, job)
+    application_id = str(application.id)
+    db.commit()  # Release the fixture's post-refresh read transaction before taking the lock.
+    route = f"/employer/jobs/{job['id']}/applications"
+
+    def listed():
+        # Independent client and per-request database session for the concurrent read.
+        with TestClient(client.app) as reader:
+            response = reader.get(route, headers=employer)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+    def alice(rows):
+        return next(row for row in rows if row["application_id"] == application_id)
+
+    assert alice(listed())["match_score"] == 0
+    committed_inputs = [({"rust"}, {"sql"})]
+    blocked = []
+    with engine.connect() as blocker:
+        transaction = blocker.begin()
+        blocker.execute(text("SET LOCAL lock_timeout = '10000'"))
+        blocker.execute(text("LOCK TABLE application IN ACCESS EXCLUSIVE MODE"))
+        blocker_pid = blocker.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(listed)
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    with engine.connect() as observer:
+                        blocked = observer.execute(text("""
+                            SELECT pid, query, pg_blocking_pids(pid) AS blockers
+                            FROM pg_stat_activity
+                            WHERE datname = current_database()
+                              AND wait_event_type = 'Lock'
+                              AND :blocker = ANY(pg_blocking_pids(pid))
+                              AND query ILIKE '%application%'
+                        """), {"blocker": blocker_pid}).mappings().all()
+                    if blocked:
+                        break
+                    time.sleep(0.02)
+                assert blocked, "The applicant SELECT must actually wait on the database lock"
+                current = client.get(f"/employer/jobs/{job['id']}", headers=employer)
+                assert current.status_code == 200, current.text
+                changed_job = client.patch(f"/employer/jobs/{job['id']}", headers=employer,
+                    json={"version": current.json()["version"], "required_skills": ["python"]})
+                assert changed_job.status_code == 200, changed_job.text
+                committed_inputs.append(({"python"}, {"sql"}))
+                profile = client.get("/candidate/profile", headers=candidate)
+                assert profile.status_code == 200, profile.text
+                changed_candidate = client.patch("/candidate/profile", headers=candidate,
+                    json={"version": profile.json()["version"], "skills": ["rust"]})
+                assert changed_candidate.status_code == 200, changed_candidate.text
+                committed_inputs.append(({"python"}, {"rust"}))
+            finally:
+                transaction.rollback()
+            result = alice(pending.result(timeout=15))
+    # Independent set intersection: every committed state has score zero.
+    assert [100 * len(required & skills) // len(required)
+            for required, skills in committed_inputs] == [0, 0, 0]
+    assert result["match_score"] == 0, {"row": result, "blocked": [dict(row) for row in blocked]}
+    assert alice(listed())["match_score"] == 0
+
+
+def test_issue40_profile_and_skills_are_read_from_the_same_snapshot(
+    client, engine, db, make_employer, make_candidate, make_job, make_application
+):
+    """A profile's name and skill replacement commit atomically and must be read together."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    from sqlalchemy import event
+    from sqlmodel import Session
+    from app.candidate.router import candidate_router
+    from app.employer.service import list_job_applicants
+    from app.users.model import User
+
+    client.app.include_router(candidate_router)
+    employer = make_employer()
+    candidate = make_candidate(name="Before", skills=["sql"])
+    job = make_job(employer, required_skills=["rust"])
+    application_id = make_application(candidate, job).id
+    db.commit()
+    employer_id = uuid.UUID(client.get("/users/me", headers=employer).json()["id"])
+    reached, release = Event(), Event()
+    reader_thread = None
+
+    def pause(connection, cursor, statement, parameters, context, executemany):
+        if get_ident() == reader_thread and not reached.is_set() and (
+            statement.lstrip().upper().startswith("SELECT") and "candidate_skill" in statement
+        ):
+            reached.set()
+            assert release.wait(timeout=10), "Profile update did not release the read"
+
+    def read():
+        nonlocal reader_thread
+        reader_thread = get_ident()
+        with Session(engine) as session:
+            rows = list_job_applicants(session, session.get(User, employer_id), uuid.UUID(job["id"]))
+            return next(row for row in rows if row.application_id == application_id)
+
+    event.listen(engine, "before_cursor_execute", pause)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(read)
+            try:
+                assert reached.wait(timeout=10), "Reader did not reach the skills query"
+                profile = client.get("/candidate/profile", headers=candidate)
+                assert profile.status_code == 200, profile.text
+                changed = client.patch("/candidate/profile", headers=candidate, json={
+                    "version": profile.json()["version"], "display_name": "After", "skills": ["rust"],
+                })
+                assert changed.status_code == 200, changed.text
+            finally:
+                release.set()
+            row = pending.result(timeout=15)
+    finally:
+        release.set()
+        event.remove(engine, "before_cursor_execute", pause)
+    assert (row.display_name, row.skills, row.match_score) in [
+        ("Before", ["sql"], 0), ("After", ["rust"], 100),
+    ]
+
+
+@pytest.mark.parametrize(("required", "skills", "score"), [
+    ([], [], 100), ([], ["sql"], 100), (["rust"], [], 0),
+    (["python", "rust"], ["rust", "sql"], 50),
+])
+def test_issue40_snapshot_projection_preserves_empty_inputs_and_booking(
+    client, db, make_employer, make_candidate, make_job, make_application, make_slot,
+    required, skills, score,
+):
+    """Outer-join gaps and multiplied skill rows must not lose or duplicate an applicant."""
+    from app.employer.model import Booking
+
+    employer = make_employer()
+    candidate = make_candidate(name="Projection", skills=skills)
+    job = make_job(employer, required_skills=required)
+    application = make_application(candidate, job)
+    slot = make_slot(employer, job)
+    booking = Booking(application_id=application.id, slot_id=slot.id)
+    db.add(booking)
+    db.commit()
+    response = client.get(f"/employer/jobs/{job['id']}/applications", headers=employer)
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    assert len(rows) == 1
+    assert rows[0]["match_score"] == score
+    assert rows[0]["skills"] == sorted(skills)
+    assert rows[0]["booking"]["booking_id"] == str(booking.id)
+    assert rows[0]["booking"]["slot_id"] == str(slot.id)
+    assert rows[0]["version"] == application.version

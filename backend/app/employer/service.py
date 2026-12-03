@@ -306,37 +306,61 @@ def list_job_applicants(
     """列出职位申请人，按匹配分降序，平级按显示名不区分大小写再按候选人 ID。"""
     _require_employer(user)
     job = _load_owned_job(session, user, job_id)
-    required_skills = session.exec(
-        select(JobSkill.name).where(JobSkill.job_id == job.id)
-    ).all()
-    applications = session.exec(
-        select(Application).where(Application.job_id == job.id)
-    ).all()
-
-    rows: list[ApplicantPublic] = []
-    for application in applications:
-        profile = session.get(CandidateProfile, application.candidate_id)
-        candidate_user = session.get(User, application.candidate_id)
-        if profile is None or candidate_user is None:
-            continue
-        skills = session.exec(
-            select(CandidateSkill.name).where(
-                CandidateSkill.candidate_id == application.candidate_id
-            )
-        ).all()
-        rows.append(
-            ApplicantPublic(
-                application_id=application.id,
-                version=application.version,
-                candidate_id=application.candidate_id,
-                display_name=profile.display_name,
-                email=candidate_user.email,
-                skills=sorted(skills),
-                match_score=match_score(list(skills), list(required_skills)),
-                status=application.status,
-                booking=_booking_public(session, application.id),
-            )
+    # One statement fixes the snapshot for requirements, skills and booking data.
+    records = session.exec(
+        select(
+            Application.id.label("application_id"),
+            Application.version,
+            Application.candidate_id,
+            CandidateProfile.display_name,
+            User.email,
+            Application.status,
+            CandidateSkill.name.label("skill"),
+            JobSkill.name.label("required_skill"),
+            Booking.id.label("booking_id"),
+            Booking.slot_id,
+            InterviewSlot.starts_at,
+            InterviewSlot.ends_at,
         )
+        .select_from(Application)
+        .join(CandidateProfile, CandidateProfile.user_id == Application.candidate_id)
+        .join(User, User.id == Application.candidate_id)
+        .outerjoin(CandidateSkill, CandidateSkill.candidate_id == Application.candidate_id)
+        .outerjoin(JobSkill, JobSkill.job_id == Application.job_id)
+        .outerjoin(Booking, Booking.application_id == Application.id)
+        .outerjoin(InterviewSlot, InterviewSlot.id == Booking.slot_id)
+        .where(Application.job_id == job.id)
+    ).all()
+    required_skills: set[str] = set()
+    applicants: dict[uuid.UUID, ApplicantPublic] = {}
+    skills: dict[uuid.UUID, set[str]] = {}
+    for record in records:
+        if record.required_skill is not None:
+            required_skills.add(record.required_skill)
+        if record.application_id not in applicants:
+            applicants[record.application_id] = ApplicantPublic(
+                application_id=record.application_id,
+                version=record.version,
+                candidate_id=record.candidate_id,
+                display_name=record.display_name,
+                email=record.email,
+                skills=[],
+                match_score=0,
+                status=record.status,
+                booking=BookingPublic(
+                    booking_id=record.booking_id,
+                    slot_id=record.slot_id,
+                    starts_at=record.starts_at,
+                    ends_at=record.ends_at,
+                ) if record.booking_id is not None and record.starts_at is not None else None,
+            )
+            skills[record.application_id] = set()
+        if record.skill is not None:
+            skills[record.application_id].add(record.skill)
+    rows = list(applicants.values())
+    for row in rows:
+        row.skills = sorted(skills[row.application_id])
+        row.match_score = match_score(row.skills, list(required_skills))
     rows.sort(
         key=lambda row: (-row.match_score, row.display_name.lower(), str(row.candidate_id))
     )
