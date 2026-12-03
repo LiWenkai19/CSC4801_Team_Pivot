@@ -13,25 +13,202 @@ const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
 const sourceModules = new Map();
 
 // Load the actual component and its language provider without rewriting either one.
-function loadSource(file) {
-    if (sourceModules.has(file)) return sourceModules.get(file).exports;
+function loadSource(file, overrides = new Map(), modules = sourceModules) {
+    if (overrides.has(file)) return overrides.get(file);
+    if (modules.has(file)) return modules.get(file).exports;
     const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
         compilerOptions: {jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
         fileName: file,
     }).outputText;
     const sourceModule = {exports: {}};
-    sourceModules.set(file, sourceModule);
+    modules.set(file, sourceModule);
     const sourceRequire = id => {
+        if (overrides.has(id)) return overrides.get(id);
         if (id.endsWith('.css')) return {};
         if (!id.startsWith('.')) return require(id);
         const target = path.resolve(path.dirname(file), id);
         const candidate = ['.ts', '.tsx'].map(ext => target + ext).find(fs.existsSync);
         if (!candidate) throw new Error(`Cannot resolve ${id} from ${file}`);
-        return loadSource(candidate);
+        return loadSource(candidate, overrides, modules);
     };
     new Function('require', 'module', 'exports', code)(sourceRequire, sourceModule, sourceModule.exports);
     return sourceModule.exports;
 }
+
+// Exercise the actual booking component's handlers with isolated hook state.
+// Real DOM, HTTP and persistence behavior are checked separately in the browser.
+async function bookingHarness() {
+    let active;
+    const hooks = {
+        ...React,
+        useState(initial) {
+            const view = active;
+            const index = view.cursor++;
+            if (!(index in view.state)) view.state[index] = initial;
+            return [view.state[index], value => {
+                view.state[index] = typeof value === 'function' ? value(view.state[index]) : value;
+            }];
+        },
+        useRef(initial) {
+            const view = active;
+            const index = view.cursor++;
+            if (!(index in view.state)) view.state[index] = {current: initial};
+            return view.state[index];
+        },
+        useEffect(effect) {
+            const index = active.cursor++;
+            if (!(index in active.state)) {
+                active.state[index] = true;
+                active.effects.push(effect);
+            }
+        },
+    };
+    const application = {application_id: 'application-a', job_id: 'job-a', job_title: 'Test Job',
+        company_name: 'Test Company', status: 'Interviewing', booking: null};
+    let response = async () => [];
+    const calls = [];
+    const overrides = new Map([
+        ['react', hooks],
+        [path.join(src, 'api/candidate_api.ts'), {
+            listApplications: async () => [application],
+            listAvailableSlots: id => { calls.push(['load', id]); return response(id); },
+            bookSlot: async (...args) => { calls.push(['book', ...args]); return {}; },
+        }],
+        [path.join(src, 'i18n/LanguageContext.ts'), {
+            useLanguage: () => ({locale: 'en-US', t: key => key}),
+        }],
+    ]);
+    function view(component, props) {
+        return {state: [], effects: [], cursor: 0, render() {
+            active = this;
+            this.cursor = 0;
+            const tree = component(props);
+            for (const effect of this.effects.splice(0)) effect();
+            return tree;
+        }};
+    }
+    function find(tree, predicate) {
+        if (Array.isArray(tree)) return tree.flatMap(child => find(child, predicate));
+        if (!tree || typeof tree !== 'object') return [];
+        return [...(predicate(tree) ? [tree] : []), ...find(tree.props?.children, predicate)];
+    }
+    const Page = loadSource(path.join(src, 'pages/candidate/ApplicationsPage.tsx'), overrides, new Map()).default;
+    const page = view(Page, {});
+    page.render();
+    await new Promise(resolve => setImmediate(resolve));
+    const form = find(page.render(), node => node.type?.name === 'BookingForm')[0];
+    assert(form, 'eligible application renders its booking form');
+    function controls(applicationId) {
+        const booking = view(form.type, {...form.props, applicationId});
+        const elements = type => find(booking.render(), node => node.type === type);
+        return {calls, elements,
+            load: () => elements('button')[0].props.onClick(),
+            respond: handler => { response = handler; },
+            select: value => elements('select')[0].props.onChange({target: {value}}),
+            alerts: () => find(booking.render(), node => node.props?.role === 'alert'),
+            another: () => controls('application-b'),
+        };
+    }
+    return controls(application.application_id);
+}
+
+const bookingSlot = {id: 'slot-a', starts_at: '2026-12-08T02:00:00Z', ends_at: '2026-12-08T02:30:00Z'};
+
+test('issue 38 eligibility refresh failure removes the old options and selected booking', async () => {
+    const form = await bookingHarness();
+    form.respond(async () => [bookingSlot]);
+    await form.load();
+    form.select(bookingSlot.id);
+    assert.equal(form.elements('select')[0].props.value, bookingSlot.id);
+    assert.equal(form.elements('button').find(node => node.props.children === 'booking.confirm').props.disabled, false);
+    const {ApiError} = loadSource(path.join(src, 'api/common_api.ts'));
+    form.respond(async () => { throw new ApiError('Application is not interviewing', 409); });
+    await form.load();
+    assert.equal(form.alerts().length, 1);
+    assert.equal(form.elements('select').length, 0, 'failed refresh must not retain selectable old slots');
+    assert(!form.elements('button').some(node => node.props.children === 'booking.confirm'));
+    assert(!form.calls.some(([operation]) => operation === 'book'));
+});
+
+for (const failure of ['network', 'forbidden', 'server']) {
+    test(`issue 38 ${failure} refresh failure also invalidates cached choices`, async () => {
+        const form = await bookingHarness();
+        form.respond(async () => [bookingSlot]);
+        await form.load();
+        form.select(bookingSlot.id);
+        const {ApiError} = loadSource(path.join(src, 'api/common_api.ts'));
+        form.respond(async () => {
+            if (failure === 'network') throw new TypeError('Failed to fetch');
+            throw new ApiError('Unavailable', failure === 'forbidden' ? 403 : 500);
+        });
+        await form.load();
+        assert.equal(form.alerts().length, 1);
+        assert.equal(form.elements('select').length, 0);
+        assert(!form.elements('button').some(node => node.props.children === 'booking.confirm'));
+    });
+}
+
+test('issue 38 pending reload invalidates old choice, prevents duplicate loads and accepts only new slots', async () => {
+    const form = await bookingHarness();
+    form.respond(async () => [bookingSlot]);
+    await form.load();
+    form.select(bookingSlot.id);
+    let resolve;
+    form.respond(() => new Promise(done => { resolve = done; }));
+    const pending = form.load();
+    assert.equal(form.elements('select').length, 0);
+    assert(form.elements('button').every(button => button.props.disabled));
+    await form.load();
+    assert.equal(form.calls.length, 2, 'pending guard ignores duplicate invocation');
+    resolve([{...bookingSlot, id: 'slot-b'}]);
+    await pending;
+    assert.equal(form.elements('select')[0].props.value, '');
+    assert.deepEqual(form.elements('option').map(option => option.props.value), ['', 'slot-b']);
+    assert(form.elements('button').find(button => button.props.children === 'booking.confirm').props.disabled);
+});
+
+test('issue 38 successful empty refresh removes the old booking controls', async () => {
+    const form = await bookingHarness();
+    form.respond(async () => [bookingSlot]);
+    await form.load();
+    form.select(bookingSlot.id);
+    form.respond(async () => []);
+    await form.load();
+    assert.equal(form.elements('select').length, 0);
+    assert.equal(form.alerts().length, 0);
+    assert(form.elements('p').some(node => node.props.children === 'booking.noSlots'));
+});
+
+test('issue 38 recovery resets selection and still books the newly chosen slot', async () => {
+    const form = await bookingHarness();
+    form.respond(async () => [bookingSlot]);
+    await form.load();
+    form.select(bookingSlot.id);
+    form.respond(async () => { throw new Error('Temporary failure'); });
+    await form.load();
+    form.respond(async () => [{...bookingSlot, id: 'slot-b'}]);
+    await form.load();
+    assert.equal(form.alerts().length, 0);
+    assert.equal(form.elements('select')[0].props.value, '');
+    form.select('slot-b');
+    await form.elements('button').find(button => button.props.children === 'booking.confirm').props.onClick();
+    assert.deepEqual(form.calls.filter(([operation]) => operation === 'book'), [['book', 'application-a', 'slot-b']]);
+});
+
+test('issue 38 refreshing one application does not clear another application selection', async () => {
+    const first = await bookingHarness();
+    const second = first.another();
+    first.respond(async () => [bookingSlot]);
+    await first.load();
+    await second.load();
+    first.select(bookingSlot.id);
+    second.select(bookingSlot.id);
+    first.respond(async () => { throw new Error('Temporary failure'); });
+    await first.load();
+    assert.equal(first.elements('select').length, 0);
+    assert.equal(second.elements('select')[0].props.value, bookingSlot.id);
+    assert.equal(second.elements('button').find(button => button.props.children === 'booking.confirm').props.disabled, false);
+});
 
 const CandidateSkillPicker = loadSource(path.join(src, 'components/skills/CandidateSkillPicker.tsx')).default;
 const LanguageProvider = loadSource(path.join(src, 'i18n/LanguageProvider.tsx')).default;

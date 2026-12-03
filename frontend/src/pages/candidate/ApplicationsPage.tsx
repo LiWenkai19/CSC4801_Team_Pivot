@@ -21,6 +21,8 @@ function BookingForm({ applicationId, onBooked, onRefresh }: { applicationId: st
         pending.current = true
         setLoading(true)
         setError('')
+        setSlots(null)
+        setSelected('')
         try {
             const rows = await listAvailableSlots(applicationId)
             setSlots(rows)
