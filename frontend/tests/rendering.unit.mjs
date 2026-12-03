@@ -86,3 +86,60 @@ test('issue 28 rate limit feedback is explicit in both languages', () => {
     assert(JSON.stringify(en).includes('Please try again later.'));
     assert(JSON.stringify(zh).includes('登录尝试过于频繁'));
 });
+
+for (const locale of ['en-US', 'zh-CN']) {
+    const {formatShanghaiTime} = loadSource(path.join(src, 'i18n/dates.ts'));
+
+    test(`issue 36 ${locale}: saved seconds distinguish the reported midnight gap`, () => {
+        const firstStart = formatShanghaiTime('2026-12-07T23:45:05+08:00', locale);
+        const firstEnd = formatShanghaiTime('2026-12-08T00:15:05+08:00', locale);
+        const secondStart = formatShanghaiTime('2026-12-08T00:15:55+08:00', locale);
+        assert(firstStart.includes('23:45:05'), firstStart);
+        assert(firstEnd.includes('00:15:05'), firstEnd);
+        assert(secondStart.includes('00:15:55'), secondStart);
+        assert.notEqual(firstEnd, secondStart);
+    });
+
+    test(`issue 36 ${locale}: equivalent offsets and Date inputs preserve seconds`, () => {
+        const date = new Date('2026-12-08T04:34:56Z');
+        const before = date.getTime();
+        const actual = formatShanghaiTime(date, locale);
+        assert(actual.includes('12:34:56'), actual);
+        assert.equal(actual, formatShanghaiTime('2026-12-08T12:34:56+08:00', locale));
+        assert.equal(actual, formatShanghaiTime('2026-12-08T04:34:56Z', locale));
+        assert.equal(date.getTime(), before);
+    });
+
+    test(`issue 36 ${locale}: second and calendar boundaries stay unambiguous`, () => {
+        for (const [timestamp, expected] of [
+            ['2026-12-08T00:00:00+08:00', '00:00:00'],
+            ['2026-12-08T00:00:01+08:00', '00:00:01'],
+            ['2026-12-08T23:59:59+08:00', '23:59:59'],
+            ['2026-12-31T16:00:01Z', '00:00:01'],
+        ]) {
+            const actual = formatShanghaiTime(timestamp, locale);
+            assert(actual.includes(expected), `${timestamp}: ${actual}`);
+        }
+        assert(formatShanghaiTime('2026-12-31T16:00:01Z', locale).includes('2027'));
+    });
+
+    test(`issue 36 ${locale}: explicit precision options remain supported`, () => {
+        const timestamp = '2026-12-08T00:15:55+08:00';
+        const precise = formatShanghaiTime(timestamp, locale, true);
+        const short = formatShanghaiTime(timestamp, locale, false);
+        assert(precise.includes('00:15:55'), precise);
+        assert(short.includes('00:15'), short);
+        assert(!short.includes('00:15:55'), short);
+    });
+
+    test(`issue 36 ${locale}: every second remains distinct outside the reported fixture`, () => {
+        const labels = [];
+        for (let second = 0; second < 60; second++) {
+            const clock = `05:06:${String(second).padStart(2, '0')}`;
+            const actual = formatShanghaiTime(`2028-02-29T${clock}+08:00`, locale);
+            assert(actual.includes(clock), actual);
+            labels.push(actual);
+        }
+        assert.equal(new Set(labels).size, 60);
+    });
+}
