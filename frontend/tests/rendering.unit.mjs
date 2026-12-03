@@ -320,3 +320,184 @@ for (const locale of ['en-US', 'zh-CN']) {
         assert.equal(new Set(labels).size, 60);
     });
 }
+
+function findElements(tree, predicate) {
+    if (Array.isArray(tree)) return tree.flatMap(child => findElements(child, predicate));
+    if (!tree || typeof tree !== 'object') return [];
+    return [...(predicate(tree) ? [tree] : []), ...findElements(tree.props?.children, predicate)];
+}
+
+// This hook double supports prop changes and effects; the browser tests verify React/DOM behavior.
+function interactiveRenderer() {
+    let current;
+    return {
+        hooks: {...React,
+            useState(initial) {
+                const owner = current;
+                const index = owner.cursor++;
+                if (!(index in owner.hooks)) owner.hooks[index] = typeof initial === 'function' ? initial() : initial;
+                return [owner.hooks[index], value => {
+                    owner.hooks[index] = typeof value === 'function' ? value(owner.hooks[index]) : value;
+                }];
+            },
+            useRef(initial) {
+                const index = current.cursor++;
+                if (!(index in current.hooks)) current.hooks[index] = {current: initial};
+                return current.hooks[index];
+            },
+            useEffect(effect, dependencies) {
+                const owner = current;
+                const index = owner.cursor++;
+                const previous = owner.hooks[index];
+                if (!previous || !dependencies || dependencies.some((value, i) => !Object.is(value, previous.dependencies[i]))) {
+                    owner.hooks[index] = {dependencies};
+                    owner.effects.push(() => {
+                        previous?.cleanup?.();
+                        owner.hooks[index].cleanup = effect();
+                    });
+                }
+            },
+        },
+        view(component, initialProps) {
+            return {hooks: [], effects: [], cursor: 0, props: initialProps, render(props = this.props) {
+                this.props = props;
+                current = this;
+                this.cursor = 0;
+                const tree = component(props);
+                for (const effect of this.effects.splice(0)) effect();
+                return tree;
+            }};
+        },
+    };
+}
+
+async function applicantHarness() {
+    const renderer = interactiveRenderer();
+    const initial = [
+        {application_id: 'bob', candidate_id: 'candidate-b', display_name: 'Bob', email: 'bob@example.com',
+            skills: ['python'], match_score: 100, status: 'Interviewing', version: 1, booking: null},
+        {application_id: 'carol', candidate_id: 'candidate-c', display_name: 'Carol', email: 'carol@example.com',
+            skills: ['rust'], match_score: 0, status: 'Interviewing', version: 1, booking: null},
+    ];
+    let rows = structuredClone(initial);
+    let fail;
+    const saves = [];
+    const overrides = new Map([
+        ['react', renderer.hooks],
+        ['react-router-dom', {useParams: () => ({jobId: 'job-a'}), useLocation: () => ({hash: ''}), Link: 'a'}],
+        [path.join(src, 'contexts/AuthContext.tsx'), {useAuth: () => ({currentUser: {role: 'employer'}})}],
+        [path.join(src, 'i18n/LanguageContext.ts'), {useLanguage: () => ({locale: 'en-US', t: key => key})}],
+        [path.join(src, 'api/employer_api.ts'), {
+            getMyJob: async () => ({id: 'job-a', title: 'Job', description: '', required_skills: ['python']}),
+            listJobApplicants: async () => { if (fail) throw fail; return structuredClone(rows); },
+            changeApplicationStatus: async (id, data) => {
+                saves.push([id, data]);
+                return {application_id: id, status: data.status, version: data.version + 1};
+            },
+        }],
+    ]);
+    const Page = loadSource(path.join(src, 'pages/employer/JobDetailPage.tsx'), overrides, new Map()).default;
+    const detail = renderer.view(Page, {}).render();
+    const root = renderer.view(detail.type, detail.props);
+    root.render();
+    await new Promise(resolve => setImmediate(resolve));
+    const cards = new Map();
+    const all = () => findElements(root.render(), node => node.type?.name === 'ApplicantCard');
+    function tree(id) {
+        const element = all().find(node => node.props.applicant.application_id === id);
+        assert(element, `applicant ${id} is still present`);
+        if (!cards.has(id)) cards.set(id, renderer.view(element.type, element.props));
+        const view = cards.get(id);
+        view.render(element.props);
+        return view.render();
+    }
+    const elements = (id, type) => findElements(tree(id), node => node.type === type);
+    const button = (id, key) => elements(id, 'button').find(node => JSON.stringify(node.props.children).includes(key));
+    return {initial, saves, elements,
+        rows: () => all().map(node => node.props.applicant),
+        respond: value => { rows = value; fail = undefined; },
+        fail: error => { fail = error; },
+        choose: (id, status) => elements(id, 'select')[0].props.onChange({target: {value: status}}),
+        check: id => button(id, 'edit.checkUpdates').props.onClick(),
+        reload: id => button(id, 'edit.reloadLatest').props.onClick(),
+        submit: id => elements(id, 'form')[0].props.onSubmit({preventDefault() {}}),
+    };
+}
+
+test('issue 39 checking an applicant refreshes scores, complete data and server ranking', async () => {
+    const page = await applicantHarness();
+    const booking = {booking_id: 'booking-a', slot_id: 'slot-a', starts_at: '2026-12-08T02:00:00Z', ends_at: '2026-12-08T02:30:00Z'};
+    page.respond([
+        {...page.initial[1], match_score: 100},
+        {...page.initial[0], match_score: 0, skills: ['sql'], status: 'Pending', version: 2, booking},
+    ]);
+    await page.check('bob');
+    assert.deepEqual(page.rows().map(row => [row.application_id, row.match_score]), [['carol', 100], ['bob', 0]]);
+    assert.deepEqual(page.rows()[1].skills, ['sql']);
+    assert.deepEqual(page.rows()[1].booking, booking);
+    assert.equal(page.elements('bob', 'select')[0].props.value, 'Pending');
+});
+
+test('issue 39 scoring-only updates refresh even when the application version is unchanged', async () => {
+    const page = await applicantHarness();
+    page.choose('bob', 'Rejected');
+    page.respond([{...page.initial[1], match_score: 100}, {...page.initial[0], match_score: 0}]);
+    await page.check('bob');
+    assert.deepEqual(page.rows().map(row => row.match_score), [100, 0]);
+    assert.equal(page.rows()[1].application_id, 'bob');
+    assert.equal(page.elements('bob', 'select')[0].props.value, 'Rejected', 'unchanged status version preserves a draft');
+    await page.submit('bob');
+    assert.deepEqual(page.saves, [['bob', {status: 'Rejected', version: 1}]]);
+});
+
+test('issue 39 list refresh preserves another dirty card and requires explicit conflict recovery', async () => {
+    const page = await applicantHarness();
+    page.choose('carol', 'Rejected');
+    page.respond([{...page.initial[1], match_score: 100, status: 'Accepted', version: 2}, {...page.initial[0], match_score: 0}]);
+    await page.check('bob');
+    assert.equal(page.elements('carol', 'select')[0].props.value, 'Rejected');
+    assert(page.elements('carol', 'button').find(button => button.props.type === 'submit').props.disabled);
+    await page.submit('carol');
+    assert.deepEqual(page.saves, [], 'a refreshed prop must not silently advance the draft write version');
+    const originalWindow = globalThis.window;
+    try {
+        globalThis.window = {confirm: () => false};
+        await page.check('carol');
+        assert.equal(page.elements('carol', 'select')[0].props.value, 'Rejected');
+        globalThis.window = {confirm: () => true};
+        await page.reload('carol');
+        assert.equal(page.elements('carol', 'select')[0].props.value, 'Accepted');
+        page.choose('carol', 'Pending');
+        await page.submit('carol');
+        assert.deepEqual(page.saves, [['carol', {status: 'Pending', version: 2}]]);
+    } finally { globalThis.window = originalWindow; }
+});
+
+test('issue 39 a clean neighbouring card adopts its refreshed status and expected version', async () => {
+    const page = await applicantHarness();
+    page.elements('carol', 'select');
+    page.respond([{...page.initial[0], match_score: 0}, {...page.initial[1], status: 'Accepted', version: 2}]);
+    await page.check('bob');
+    assert.equal(page.elements('carol', 'select')[0].props.value, 'Accepted');
+    page.choose('carol', 'Pending');
+    await page.submit('carol');
+    assert.deepEqual(page.saves, [['carol', {status: 'Pending', version: 2}]]);
+});
+
+test('issue 39 failed refresh keeps the current list and unsaved input', async () => {
+    const page = await applicantHarness();
+    page.choose('bob', 'Rejected');
+    page.fail(new Error('Temporary failure'));
+    await page.check('bob');
+    assert.deepEqual(page.rows(), page.initial);
+    assert.equal(page.elements('bob', 'select')[0].props.value, 'Rejected');
+    assert(page.elements('bob', 'p').some(node => node.props.role === 'alert'));
+});
+
+test('issue 39 missing applicant response is an error rather than a false success', async () => {
+    const page = await applicantHarness();
+    page.respond([page.initial[1]]);
+    await page.check('bob');
+    assert.deepEqual(page.rows(), page.initial);
+    assert(page.elements('bob', 'p').some(node => node.props.role === 'alert'));
+});
