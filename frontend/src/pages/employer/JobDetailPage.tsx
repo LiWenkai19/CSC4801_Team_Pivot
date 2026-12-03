@@ -22,7 +22,7 @@ function bookingTime(value: string, locale: Locale): string {
 }
 
 /** 每张申请人卡片独立保存状态，提交失败时保留当前选择。 */
-function ApplicantCard({ applicant, jobId, onUpdated }: { applicant: ApplicantPublic; jobId: string; onUpdated: (id: string, status: ApplicationStatus, version: number) => void }) {
+function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant: ApplicantPublic; jobId: string; onUpdated: (id: string, status: ApplicationStatus, version: number) => void; onRefreshed: (rows: ApplicantPublic[]) => void }) {
     const { locale, t } = useLanguage()
     const [selected, setSelected] = useState<ApplicationStatus>(applicant.status)
     const [submitting, setSubmitting] = useState(false)
@@ -31,6 +31,15 @@ function ApplicantCard({ applicant, jobId, onUpdated }: { applicant: ApplicantPu
     const [conflict, setConflict] = useState(false)
     const [reloading, setReloading] = useState(false)
     const pending = useRef(false)
+    const accepted = useRef({ status: applicant.status, version: applicant.version })
+
+    useEffect(() => {
+        if (accepted.current.version === applicant.version && accepted.current.status === applicant.status) return
+        if (selected === accepted.current.status) {
+            accepted.current = { status: applicant.status, version: applicant.version }
+            setSelected(applicant.status)
+        } else setConflict(true)
+    }, [applicant.status, applicant.version, selected])
 
     async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault()
@@ -40,8 +49,9 @@ function ApplicantCard({ applicant, jobId, onUpdated }: { applicant: ApplicantPu
         setError('')
         setNotice('')
         try {
-            const saved = await changeApplicationStatus(applicant.application_id, { status: selected, version: applicant.version })
+            const saved = await changeApplicationStatus(applicant.application_id, { status: selected, version: accepted.current.version })
             onUpdated(saved.application_id, saved.status, saved.version)
+            accepted.current = { status: saved.status, version: saved.version }
             setSelected(saved.status)
             setNotice('applications.statusSaved')
         } catch (reason) {
@@ -57,11 +67,13 @@ function ApplicantCard({ applicant, jobId, onUpdated }: { applicant: ApplicantPu
         const rows = await listJobApplicants(jobId)
         const latest = rows.find(row => row.application_id === applicant.application_id)
         if (!latest) throw new ApiError('Application not found', 404)
+        onRefreshed(rows)
         return latest
     }
 
     function applyLatest(latest: ApplicantPublic) {
         onUpdated(latest.application_id, latest.status, latest.version)
+        accepted.current = { status: latest.status, version: latest.version }
         setSelected(latest.status)
         setConflict(false)
         setError('')
@@ -83,13 +95,15 @@ function ApplicantCard({ applicant, jobId, onUpdated }: { applicant: ApplicantPu
         setReloading(true)
         setError('')
         setNotice('')
+        const version = accepted.current.version
+        const dirty = selected !== accepted.current.status
         try {
             const latest = await latestStatus()
-            if (latest.version === applicant.version) {
+            if (latest.version === version) {
                 setNotice('edit.upToDate')
                 return
             }
-            if (selected !== applicant.status) {
+            if (dirty) {
                 setConflict(true)
                 if (!window.confirm(t('edit.discardConfirm'))) return
             }
@@ -198,6 +212,10 @@ function JobDetail({ jobId }: { jobId: string | undefined }) {
         setApplicants(previous => previous.map(applicant => applicant.application_id === id ? { ...applicant, status, version } : applicant))
     }
 
+    function refreshApplicants(rows: ApplicantPublic[]) {
+        setApplicants(rows)
+    }
+
     if (!isEmployer) return <main className="work-page"><p className="feedback" role="alert">{t('auth.employerOnly')}</p><Link to="/navpage">{t('common.home')}</Link></main>
     return <main className="work-page">
         <nav className="page-nav" aria-label={t('jobs.detailNav')}><Link to="/employer/jobs">{t('jobs.backToList')}</Link></nav>
@@ -233,7 +251,7 @@ function JobDetail({ jobId }: { jobId: string | undefined }) {
                     <p className="page-intro">{t('jobs.applicantsIntro')}</p>
                 </header>
                 {!applicantsError && (applicants.length === 0 ? <p className="panel empty-state">{t('jobs.noApplicants')}</p> : <ul className="employer-applicant-list" role="list">
-                    {applicants.map(applicant => <ApplicantCard key={applicant.application_id} applicant={applicant} jobId={job.id} onUpdated={updateStatus} />)}
+                    {applicants.map(applicant => <ApplicantCard key={applicant.application_id} applicant={applicant} jobId={job.id} onUpdated={updateStatus} onRefreshed={refreshApplicants} />)}
                 </ul>)}
             </section>
         </>}
