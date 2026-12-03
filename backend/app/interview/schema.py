@@ -1,5 +1,6 @@
 """面试时段的请求和响应。"""
 
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -37,6 +38,10 @@ class SlotCreate(SQLModel):
         parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             raise ValueError("Timezone is required")
+        if not value.endswith("Z") and re.search(
+            r"[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?\Z", value
+        ) is None:
+            raise ValueError("Expected an ISO 8601 UTC offset (Z, +/-HH, +/-HHMM or +/-HH:MM)")
         try:
             return parsed.astimezone(timezone.utc)
         except OverflowError as error:

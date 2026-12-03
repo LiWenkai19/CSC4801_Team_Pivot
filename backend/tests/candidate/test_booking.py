@@ -259,3 +259,53 @@ def test_same_application_concurrent_booking_has_one_winner(
     assert sorted(row.status_code for row in results) == [201, 409]
     with Session(engine) as session:
         assert len(session.exec(select(Booking)).all()) == 1
+
+
+@pytest.mark.parametrize("offset", [
+    "+01:75", "+01:00:30", "-01:75", "-01:00:30",
+    "+00:60", "+0175", "+00:00:00", "+01:00.5",
+])
+def test_issue43_invalid_offset_is_422_without_any_business_write(client, account, engine, offset):
+    from sqlalchemy import text
+    from sqlmodel import SQLModel
+
+    employer, _ = account("employer")
+
+    def snapshot():
+        with engine.connect() as connection:
+            return {table.name: list(connection.execute(text(
+                f'SELECT to_jsonb(t)::text FROM "{table.name}" t ORDER BY to_jsonb(t)::text'
+            )).scalars()) for table in SQLModel.metadata.sorted_tables}
+
+    before = snapshot()
+    response = client.post("/employer/interview-slots", headers=employer,
+        json={"starts_at": "2031-02-10T11:00:00" + offset})
+    assert response.status_code == 422, response.text
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize(("offset", "expected"), [
+    ("Z", "2031-02-10T11:00:00Z"),
+    ("+02:15", "2031-02-10T08:45:00Z"),
+    ("-05:45", "2031-02-10T16:45:00Z"),
+    ("+01", "2031-02-10T10:00:00Z"),
+    ("+0215", "2031-02-10T08:45:00Z"),
+    ("-23:59", "2031-02-11T10:59:00Z"),
+])
+def test_issue43_valid_offset_creates_lists_and_persists_exact_slot(client, account, db, offset, expected):
+    employer, employer_id = account("employer")
+    response = client.post("/employer/interview-slots", headers=employer,
+        json={"starts_at": "2031-02-10T11:00:00" + offset})
+    assert response.status_code == 201, response.text
+    data = response.json()
+    assert data["starts_at"] == expected
+    stored = db.get(InterviewSlot, uuid.UUID(data["id"]))
+    assert stored.starts_at == datetime.fromisoformat(expected)
+    assert stored.ends_at - stored.starts_at == timedelta(minutes=30)
+    assert stored.employer_id == employer_id
+    assert len(db.exec(select(InterviewSlot)).all()) == 1
+    listed = client.get("/employer/interview-slots", headers=employer)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()[0]["id"] == data["id"]
+    assert listed.json()[0]["starts_at"] == expected
+    assert listed.json()[0]["is_booked"] is False
