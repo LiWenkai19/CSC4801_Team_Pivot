@@ -45,7 +45,7 @@ function ProfilePage() {
         setError('')
         setNotice('')
         try {
-            const saved = await updateMyProfile({ version: profile.version, display_name: profile.display_name, resume_text: profile.resume_text, skills: profile.skills })
+            const saved = await updateMyProfile({ version: profile.version, display_name: profile.display_name, resume_text: profile.resume_text, skills: profile.skills }, profile.user_id)
             setProfile(saved)
             baseline.current = saved
             setNotice('profile.saved')

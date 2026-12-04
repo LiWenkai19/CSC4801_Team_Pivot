@@ -373,3 +373,66 @@ def test_issue47_object_access_precedes_field_validation_without_writes(
     else:
         saved = db.get(Application, uuid.UUID(application_id))
         assert saved.status.value == "Accepted" and saved.version == 3
+
+@pytest.mark.parametrize("kind", ["recommendations", "applications"])
+def test_issue53_candidate_reads_use_one_committed_snapshot(client, interview, engine, db, kind):
+    from sqlalchemy import event, delete as sa_delete
+    from sqlmodel import Session, select
+    from app.candidate import service
+    from app.employer.model import Application, ApplicationStatus, Booking, JobSkill
+    from app.users.model import CandidateSkill, User
+
+    data = interview
+    cid, jid = data["candidate_id"], uuid.UUID(data["job"]["id"])
+    aid = uuid.UUID(data["application"]["application_id"])
+    application = db.get(Application, aid)
+    application.status = ApplicationStatus.Pending
+    db.add(application)
+    db.exec(sa_delete(CandidateSkill).where(CandidateSkill.candidate_id == cid))
+    db.add(CandidateSkill(candidate_id=cid, name="rust"))
+    db.commit()
+    fired = False
+
+    def change_after_read(connection, cursor, statement, parameters, context, executemany):
+        nonlocal fired
+        target = "candidate_skill" if kind == "recommendations" else "FROM application"
+        if fired or not statement.lstrip().upper().startswith("SELECT") or target not in statement:
+            return
+        fired = True
+        with Session(engine) as writer:
+            if kind == "recommendations":
+                writer.exec(sa_delete(CandidateSkill).where(CandidateSkill.candidate_id == cid))
+                writer.exec(sa_delete(JobSkill).where(JobSkill.job_id == jid))
+                writer.add(CandidateSkill(candidate_id=cid, name="go"))
+                writer.add(JobSkill(job_id=jid, name="rust"))
+            else:
+                changed = writer.get(Application, aid)
+                changed.status = ApplicationStatus.Interviewing
+                changed.version += 1
+                writer.add(changed)
+                writer.add(Booking(application_id=aid, slot_id=data["slot"].id))
+            writer.commit()
+
+    event.listen(engine, "after_cursor_execute", change_after_read)
+    try:
+        with Session(engine) as reader:
+            user = reader.get(User, cid)
+            if kind == "recommendations":
+                row = next(r for r in service.list_jobs(reader, user) if r.id == jid)
+                assert row.match_score == 0
+                assert row.required_skills == ["python", "sql"]
+            else:
+                row = next(r for r in service.list_applications(reader, user) if r.application_id == aid)
+                assert row.status == ApplicationStatus.Pending
+                assert row.booking is None
+        assert fired
+    finally:
+        event.remove(engine, "after_cursor_execute", change_after_read)
+    with Session(engine) as fresh:
+        user = fresh.get(User, cid)
+        if kind == "recommendations":
+            row = next(r for r in service.list_jobs(fresh, user) if r.id == jid)
+            assert row.required_skills == ["rust"] and row.match_score == 0
+        else:
+            row = next(r for r in service.list_applications(fresh, user) if r.application_id == aid)
+            assert row.status == ApplicationStatus.Interviewing and row.booking is not None

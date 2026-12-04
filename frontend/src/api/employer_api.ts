@@ -9,8 +9,8 @@ export function getMyCompany(): Promise<CompanyPublic> {
     return requestWithToken('employer/company', 'GET')
 }
 
-export function updateMyCompany(data: CompanyUpdate): Promise<CompanyPublic> {
-    return requestWithToken('employer/company', 'PATCH', undefined, data)
+export function updateMyCompany(data: CompanyUpdate, expectedUserId?: string): Promise<CompanyPublic> {
+    return requestWithToken('employer/company', 'PATCH', expectedUserId ? { 'X-Expected-User-ID': expectedUserId } : undefined, data)
 }
 
 export function createJob(data: JobCreate): Promise<JobPublic> {

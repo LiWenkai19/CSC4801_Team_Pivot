@@ -6,6 +6,7 @@ from datetime import timedelta
 from sqlalchemy import delete, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
+from app.db.session import consistent_read
 
 from app.candidate.schema import (
     ApplicationPublic,
@@ -209,6 +210,7 @@ def _recommended_jobs(
     ]
 
 
+@consistent_read
 def list_jobs(session: Session, user: User) -> list[RecommendedJob]:
     """全部有效职位按分数降序、标题忽略大小写、稳定 ID 排列。"""
     _require_candidate(user)
@@ -218,6 +220,7 @@ def list_jobs(session: Session, user: User) -> list[RecommendedJob]:
     )
 
 
+@consistent_read
 def get_job(session: Session, user: User, job_id: uuid.UUID) -> RecommendedJob:
     """返回有效职位及当前候选人的投递标记。"""
     _require_candidate(user)
@@ -292,6 +295,7 @@ def _applications_public(
     ]
 
 
+@consistent_read
 def list_applications(session: Session, user: User) -> list[ApplicationPublic]:
     """只查询本人申请，新申请在前。"""
     _require_candidate(user)
@@ -303,6 +307,7 @@ def list_applications(session: Session, user: User) -> list[ApplicationPublic]:
     return _applications_public(session, rows)
 
 
+@consistent_read
 def get_application(
     session: Session, user: User, application_id: uuid.UUID
 ) -> ApplicationPublic:

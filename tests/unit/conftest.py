@@ -35,6 +35,14 @@ def isolated_login_quota(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, enforce_login_rate_limit, lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def isolated_read_snapshot(monkeypatch):
+    """业务单测仍使用同一个 Session 替身；快照隔离由真实 PG 回归验证。"""
+    from contextlib import nullcontext
+    from app.db import session
+    monkeypatch.setattr(session, "read_snapshot", lambda db: nullcontext(db))
+
+
 @pytest.fixture
 def result():
     def make(rows=(), first=None):

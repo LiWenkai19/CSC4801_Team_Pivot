@@ -85,7 +85,7 @@ three connection strings together (POSIX shell example; stop any other container
 using host port 8080 first):
 
 ```sh
-docker run -d --name csc4801-custom -p 127.0.0.1:8080:80 \
+docker run -d --stop-timeout 10 --name csc4801-custom -p 127.0.0.1:8080:80 \
   -e POSTGRES_PASSWORD=local-demo-db-only \
   -e DATABASE_URL=postgresql+psycopg://postgres:local-demo-db-only@127.0.0.1:5432/employ \
   -e CANDIDATE_TEST_DATABASE_URL=postgresql+psycopg://postgres:local-demo-db-only@127.0.0.1:5432/postgres \
@@ -210,7 +210,7 @@ installed in the image; run those modes in a development environment or in CI.
 ## Docker Startup
 
 ```sh
-docker run -d --name csc4801 -p 127.0.0.1:8080:80 csc4801-final
+docker run -d --stop-timeout 10 --name csc4801 -p 127.0.0.1:8080:80 csc4801-final
 ```
 
 The container entrypoint initialises PostgreSQL on first boot, creates the
@@ -242,7 +242,7 @@ Inspect logs, stop, or keep data across recreations:
 ```sh
 docker logs csc4801
 docker stop csc4801 && docker rm csc4801
-docker run -d --name csc4801 -p 127.0.0.1:8080:80 \
+docker run -d --stop-timeout 10 --name csc4801 -p 127.0.0.1:8080:80 \
   -v csc4801-pgdata:/var/lib/postgresql/data csc4801-final
 ```
 
@@ -464,3 +464,7 @@ fixture details are in [tests/advanced/README.md](tests/advanced/README.md).
   installed. Browser suites separately need their locked test dependencies and
   installed browser engines, as documented in `tests/specialized/README.md`.
 - An expired login requires signing in again. Resetting seed also removes sessions.
+
+### Persistent-volume regression checks
+
+`python tests/deployment_checks.py --image csc4801-final` verifies default and custom database roles on fresh disposable volumes. The entrypoint checks database existence through the maintenance database, forwards shutdown to the application processes, and stops PostgreSQL cleanly before exiting. Keep role/password/connection settings unchanged when reusing an existing volume. Use `--stop-timeout 10` when creating the container so a host configured with a shorter daemon default still gives the application and PostgreSQL time to stop; `docker stop --timeout 10 NAME` is the equivalent for an existing container.

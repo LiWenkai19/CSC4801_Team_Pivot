@@ -58,7 +58,8 @@ function RegisterPage() {
                             <label htmlFor="register-email">{t('auth.email')}</label>
                             <input
                                 id="register-email"
-                                type="email"
+                                type="text"
+                                inputMode="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 autoComplete="username"

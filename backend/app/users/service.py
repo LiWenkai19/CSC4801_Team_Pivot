@@ -1,4 +1,6 @@
 import datetime
+import uuid
+from typing import Annotated
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, delete, select
@@ -30,7 +32,7 @@ from app.users.security import (
     verify_password,
 )
 from fastapi.security import APIKeyCookie, APIKeyHeader
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from app.db.session import get_db
 
 
@@ -227,12 +229,17 @@ def require_csrf(
     return sess
 
 
-def get_current_user(sess: UserSession = Depends(require_csrf)) -> User:
+def get_current_user(
+    sess: UserSession = Depends(require_csrf),
+    expected_user_id: Annotated[uuid.UUID | None, Header(alias="X-Expected-User-ID")] = None,
+) -> User:
     """业务路由的认证入口：会话校验 + 写请求 CSRF 校验一并完成。
 
-    require_candidate / require_employer 均依赖它，签名保持不变，业务模块无需改动。
+    require_candidate / require_employer 均依赖它；编辑器可声明加载时的账户以拒绝跨账户保存。
     账户随会话一起加载，这里不再额外查询数据库。
     """
+    if expected_user_id is not None and expected_user_id != sess.user.id:
+        raise HTTPException(status_code=403, detail="Account changed; reload this page before saving")
     return sess.user
 
 

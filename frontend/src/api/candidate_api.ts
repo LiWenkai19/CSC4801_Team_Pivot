@@ -6,8 +6,8 @@ export function getMyProfile(): Promise<CandidateProfilePublic> {
     return requestWithToken('candidate/profile', 'GET')
 }
 
-export function updateMyProfile(data: CandidateProfileUpdate): Promise<CandidateProfilePublic> {
-    return requestWithToken('candidate/profile', 'PATCH', undefined, data)
+export function updateMyProfile(data: CandidateProfileUpdate, expectedUserId?: string): Promise<CandidateProfilePublic> {
+    return requestWithToken('candidate/profile', 'PATCH', expectedUserId ? { 'X-Expected-User-ID': expectedUserId } : undefined, data)
 }
 
 export function listJobs(): Promise<RecommendedJob[]> {

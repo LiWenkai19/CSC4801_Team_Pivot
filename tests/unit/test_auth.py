@@ -350,3 +350,54 @@ def test_issue47_authorization_precedes_body_field_validation(
     db.add.assert_not_called()
     db.execute.assert_not_called()
     db.commit.assert_not_called()
+
+@pytest.mark.parametrize("password", ["abcd\nefgh1", "abcd\refgh1", "abcd\r\nefgh1"])
+def test_issue59_registration_rejects_single_line_incompatible_passwords(password):
+    with pytest.raises(ValidationError):
+        UserCreate(email="line@example.com", password=password, role="candidate")
+
+
+def test_issue62_logout_route_revokes_session_and_clears_both_cookies(db, actors, monkeypatch):
+    from app.db.session import get_db
+    from app.users import router
+    row = UserSession(user_id=actors[0].id, token_hash="synthetic", csrf_token="synthetic")
+    previous = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[service.require_csrf] = lambda: row
+    try:
+        response = TestClient(app).post("/users/logout")
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+    assert response.status_code == 204
+    db.delete.assert_called_once_with(row)
+    db.commit.assert_called_once()
+    cookies = response.headers.get_list("set-cookie")
+    assert any(c.startswith("session=") and "Max-Age=0" in c for c in cookies)
+    assert any(c.startswith("csrf_token=") and "Max-Age=0" in c for c in cookies)
+
+@pytest.mark.parametrize("binding", ["same", "different", "omitted"])
+def test_issue58_editor_identity_binding_is_checked_before_profile_fields(db, actors, monkeypatch, binding):
+    from app.db.session import get_db
+    row = UserSession(user_id=actors[1].id, token_hash="synthetic", csrf_token="synthetic")
+    row.user = actors[1]
+    headers = {} if binding == "omitted" else {
+        "X-Expected-User-ID": str(actors[1 if binding == "same" else 0].id)
+    }
+    previous = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[service.require_csrf] = lambda: row
+    try:
+        response = TestClient(app).patch("/employer/company", json={}, headers=headers)
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+    assert response.status_code == (403 if binding == "different" else 422)
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("password", [" spaces stay ", "中文密码含八个字符", "pässword-🙂", "ordinary123"])
+def test_issue59_supported_passwords_are_preserved(password):
+    data = UserCreate(email="supported@example.com", password=password, role="candidate")
+    assert data.password == password
