@@ -156,6 +156,15 @@ suite: it records real-PostgreSQL, browser, or advanced-suite evidence. This
 table marks unresolved behavior/documentation rather than treating a named test
 as proof of compliance.
 
+Additional required-suite regressions for FP-EMP-2, FP-EMP-3 and FP-MATCH-1:
+`tests/unit/test_matching.py::test_issue63_employer_applicants_rank_distinct_scores_descending`
+checks distinct 100/50/0 scores independently of names;
+`tests/unit/test_workflows.py::test_issue64_deleted_owned_job_is_not_found`
+checks deleted-job reads, edits and applicant lists;
+`test_issue65_job_edit_normalizes_persisted_skills` in that file checks the actual
+skill rows added during edits, including whitespace, case, duplicates and clearing.
+Each corresponding one-line regression is detected by the required unit command.
+
 | Requirement ID | Implementation file(s) | Required named unit tests | Mutation-hardening unit tests (P7, required suite) | Supplementary evidence (not required by FP-TEST-1) |
 |---|---|---|---|---|
 | FP-ARCH-1 | `backend/app/main.py`, `backend/app/users/model.py`, `backend/app/employer/model.py`, `frontend/src/App.tsx`, `Dockerfile`, `deploy/` | — (architecture is exercised end-to-end) | — | Full-stack browser and PostgreSQL evidence and the single-container Docker build/start check; CI runs the documented commands inside the image. |

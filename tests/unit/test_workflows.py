@@ -374,6 +374,48 @@ def test_fp_emp_2_job_create_read_and_replace(db, actors, result):
     assert employer.get_my_job(db, actors[1], job.id).id == job.id
 
 
+@pytest.mark.parametrize("operation", ["get", "update", "applicants"])
+def test_issue64_deleted_owned_job_is_not_found(db, actors, result, operation):
+    job = Job(employer_id=actors[1].id, title="Deleted", description="Details",
+              is_deleted=True)
+    profile = EmployerProfile(user_id=actors[1].id, company_name="Company")
+    db.get.side_effect = lambda model, ident: job if model is Job else profile
+    db.exec.return_value = result(first=job, rows=[])
+    action = {
+        "get": lambda: employer.get_my_job(db, actors[1], job.id),
+        "update": lambda: employer.update_job(
+            db, actors[1], job.id, JobUpdate(version=1, title="Resurrected")
+        ),
+        "applicants": lambda: employer.list_job_applicants(db, actors[1], job.id),
+    }[operation]
+    with pytest.raises(employer.JobNotFoundError, match="Job not found"):
+        action()
+    assert job.title == "Deleted" and job.version == 1 and job.is_deleted
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("supplied,expected", [
+    ([" Go ", "SQL", "go", " "], ["go", "sql"]),
+    (["Python", " python ", "Rust"], ["python", "rust"]),
+    ([], []),
+])
+def test_issue65_job_edit_normalizes_persisted_skills(db, actors, result, supplied, expected):
+    job = Job(employer_id=actors[1].id, title="Job", description="Details")
+    db.get.return_value = EmployerProfile(user_id=actors[1].id, company_name="Company")
+    db.exec.side_effect = [result(first=job), result(rows=expected)]
+    saved = employer.update_job(
+        db, actors[1], job.id, JobUpdate(version=1, required_skills=supplied)
+    )
+    inserted = [call.args[0] for call in db.add.call_args_list
+                if isinstance(call.args[0], JobSkill)]
+    assert sorted(skill.name for skill in inserted) == expected
+    assert all(skill.job_id == job.id for skill in inserted)
+    assert saved.required_skills == expected and saved.version == 2
+    assert db.execute.call_args.args[0].table.name == "job_skill"
+    db.commit.assert_called_once()
+
+
 @pytest.mark.parametrize("field", ["title", "description"])
 def test_fp_emp_2_nonempty_fields_are_validated(field):
     payload = dict(title="Job", description="Details", required_skills=[])

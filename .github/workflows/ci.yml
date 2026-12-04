@@ -213,7 +213,7 @@ jobs:
           test "$code" = "200"
 
       - name: Persistent PostgreSQL restart regressions
-        run: python3 tests/deployment_checks.py --image csc4801-final
+        run: python3 tests/deployment_checks.py --image csc4801-final:ci
 
       - name: Container logs on failure
         if: failure()

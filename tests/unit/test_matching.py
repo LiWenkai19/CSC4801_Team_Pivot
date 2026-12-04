@@ -109,6 +109,31 @@ def test_fp_match_1_employer_ties_use_name_then_stable_id(
     )
 
 
+def test_issue63_employer_applicants_rank_distinct_scores_descending(db, actors, result):
+    from types import SimpleNamespace
+
+    job = Job(employer_id=actors[1].id, title="Job", description="Details")
+    db.get.return_value = job
+    records = []
+    for ident, name, skills in [(1, "Alpha", ["python"]), (2, "Beta", ["rust"]),
+                                 (3, "Zulu", ["python", "sql"])]:
+        application = Application(candidate_id=UUID(int=ident), job_id=job.id)
+        for skill in skills:
+            for required in ["python", "sql"]:
+                records.append(SimpleNamespace(
+                    application_id=application.id, version=application.version,
+                    candidate_id=application.candidate_id, display_name=name,
+                    email=f"candidate-{ident}@example.com", status=application.status,
+                    skill=skill, required_skill=required, booking_id=None, slot_id=None,
+                    starts_at=None, ends_at=None,
+                ))
+    db.exec.return_value = result(rows=records)
+    rows = employer.list_job_applicants(db, actors[1], job.id)
+    assert [(row.candidate_id.int, row.match_score) for row in rows] == [
+        (3, 100), (1, 50), (2, 0)
+    ]
+
+
 def test_fp_can_2_empty_jobs_and_missing_profile(db, actors, result):
     db.exec.side_effect = [result(), result(rows=[(actors[0].id, None)])]
     assert candidate.list_jobs(db, actors[0]) == []
