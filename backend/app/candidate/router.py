@@ -47,6 +47,16 @@ def execute(action, *args):
         raise
 
 
+def require_booking_owner(
+    application_id: uuid.UUID,
+    session: Session = Depends(get_db),
+    user: User = Depends(require_candidate),
+) -> User:
+    """先按 URL 检查申请归属，再验证预约请求字段。"""
+    execute(service._owned_application, session, user, application_id)
+    return user
+
+
 @candidate_router.get("/profile", response_model=CandidateProfilePublic, responses=error_responses(401, 403, 404))
 def get_profile(
     session: Session = Depends(get_db), user: User = Depends(require_candidate)
@@ -153,7 +163,7 @@ def book(
     application_id: uuid.UUID,
     payload: BookingCreate,
     session: Session = Depends(get_db),
-    user: User = Depends(require_candidate),
+    user: User = Depends(require_booking_owner),
 ):
     """原子预约，冲突返回 409。"""
     return execute(service.book, session, user, application_id, payload.slot_id)

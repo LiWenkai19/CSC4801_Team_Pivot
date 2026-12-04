@@ -34,12 +34,13 @@ Candidate recommendations and employer applicant rankings call the same `match_s
 
 ## Data Model and Relationships
 
-The application defines ten persistent SQLModel tables in PostgreSQL. Identifiers use UUIDs, and timestamps use `timestamptz`. `interview_slot.job_id` is the only nullable column. [Account and profile models](backend/app/users/model.py) · [Recruiting and scheduling models](backend/app/employer/model.py) · [Database migrations](backend/alembic/versions/)
+The application defines eleven persistent SQLModel tables in PostgreSQL. Identifiers use UUIDs, and timestamps use `timestamptz`. `interview_slot.job_id` is the only nullable column. [Account and profile models](backend/app/users/model.py) · [Recruiting and scheduling models](backend/app/employer/model.py) · [Database migrations](backend/alembic/versions/)
 
 | Model / table | Stored columns | Keys and constraints |
 | --- | --- | --- |
 | `User` / `user` | `id`, `email`, `hashed_password`, `role`, `created_at` | `id` is the primary key. `email` has a unique index. `role` is restricted to `candidate` or `employer`. |
 | `UserSession` / `user_session` | `id`, `token_hash`, `csrf_token`, `user_id`, `created_at`, `expires_at` | `id` is the primary key. `token_hash` has a unique index and stores the SHA-256 digest of the session token. `user_id` references `user.id` with `ON DELETE CASCADE`. |
+| `LoginRateLimit` / `login_rate_limit` | `client_hash`, `attempts`, `expires_at` | `client_hash` is the primary key (at most 64 characters) and stores a hash of the source IP, not its plaintext address. `attempts` is non-null and must be positive. `expires_at` is a non-null `timestamptz` with an expiry index. There is no user foreign key. |
 | `CandidateProfile` / `candidate_profile` | `user_id`, `display_name`, `resume_text`, `version` | `user_id` is both the primary key and a foreign key to `user.id`. `resume_text` holds the candidate's private plain-text resume. `version` is a positive integer with a database default of `1`. |
 | `EmployerProfile` / `employer_profile` | `user_id`, `company_name`, `company_description`, `version` | `user_id` is both the primary key and a foreign key to `user.id`. This row stores the employer's company profile. `version` is a positive integer with a database default of `1`. |
 | `CandidateSkill` / `candidate_skill` | `candidate_id`, `name` | The primary key is (`candidate_id`, `name`). `candidate_id` references `candidate_profile.user_id`. A check requires a nonempty, trimmed, lowercase skill name. |
@@ -49,6 +50,7 @@ The application defines ten persistent SQLModel tables in PostgreSQL. Identifier
 | `InterviewSlot` / `interview_slot` | `id`, `employer_id`, `job_id`, `starts_at`, `ends_at` | `id` is the primary key. `employer_id` references `employer_profile.user_id`. The optional `job_id` references `job.id`. A check requires `ends_at` to be later than `starts_at`. |
 | `Booking` / `booking` | `id`, `application_id`, `slot_id`, `created_at` | `id` is the primary key. `application_id` references `application.id` and `slot_id` references `interview_slot.id`. Each foreign key has its own unique constraint, limiting each application and slot to one booking. |
 
+- **Login quotas.** `login_rate_limit` is independent of accounts and sessions. Its per-source counter persists across workers and restarts; expired rows are reclaimed in bounded batches during login requests.
 - **Account and profile ownership.** An account can have multiple sessions and at most one row in each profile table. The server permits users to create the profile for their account role. `profile_completed` is derived from the presence of that profile.
 - **Jobs and applications.** Each job belongs to one employer profile. `application` links candidates and jobs, allowing each candidate to apply to many jobs and each job to receive many applications. The application write path supplies `Pending` for new applications. Migration `9d6e1a4b2c30` also sets the database default to `Pending`, so direct SQL inserts may omit `status` after that migration is applied. The service blocks a job's soft deletion when it has applications or job-linked slots.
 - **Skills and matching.** Candidate skills and job requirements are stored as individual rows. Match scores are calculated from those rows when needed. The `version` fields on `candidate_profile` and `job` protect updates to the parent records and their associated skills.
@@ -86,6 +88,11 @@ erDiagram
         varchar csrf_token
         uuid user_id FK
         timestamptz created_at
+        timestamptz expires_at
+    }
+    LOGIN_RATE_LIMIT {
+        varchar client_hash PK
+        integer attempts
         timestamptz expires_at
     }
     CANDIDATE_PROFILE {
@@ -188,6 +195,8 @@ For a role-protected route, FastAPI resolves `get_valid_session`, then `require_
 | `GET /users/me`, `GET /candidate/profiles/{candidate_id}` | `get_current_user`. The candidate profile service additionally restricts access to the owning candidate. |
 | `POST /users/candidate/profile` and other `/candidate` routes | `require_candidate`. |
 | `POST /users/employer/profile` and all `/employer` routes, including interview slot management | `require_employer`. |
+
+For booking creation, job edits, and application status edits, a parseable JSON request is authenticated and its URL-selected object is checked before validating body fields: unauthenticated callers receive `401`, wrong roles or owners receive `403`, and missing objects receive `404`. An authorized owner with invalid body fields receives `422`. Malformed JSON or invalid URL UUIDs can still return `422` because the request or object identifier cannot be parsed. The write services repeat access checks under their existing transaction guards.
 
 The business services use the authenticated account to determine ownership. An ID supplied in a URL or request body selects a resource for the service to check. An ownership violation returns `403`, and an authorized lookup of a missing resource returns `404`. `409` indicates that the current resource state prevents the operation, while `422` indicates invalid input.
 

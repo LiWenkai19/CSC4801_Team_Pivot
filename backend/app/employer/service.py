@@ -367,6 +367,25 @@ def list_job_applicants(
     return rows
 
 
+def _load_owned_application(
+    session: Session, user: User, application_id: uuid.UUID, lock: bool = False
+) -> Application:
+    """复用申请归属检查；写入时仍锁定并重读最新记录。"""
+    _require_employer(user)
+    statement = select(Application).where(Application.id == application_id)
+    if lock:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    application = session.exec(statement).first()
+    if application is None:
+        raise ApplicationNotFoundError("Application not found")
+    job = session.get(Job, application.job_id)
+    if job is None or job.is_deleted:
+        raise JobNotFoundError("Job not found")
+    if job.employer_id != user.id:
+        raise JobForbiddenError("Not the owner of this job")
+    return application
+
+
 def change_application_status(
     session: Session,
     user: User,
@@ -376,19 +395,7 @@ def change_application_status(
     """只修改申请状态；四个状态之间可任意切换，不触碰预约。"""
     _require_employer(user)
     try:
-        application = session.exec(
-            select(Application)
-            .where(Application.id == application_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).first()
-        if application is None:
-            raise ApplicationNotFoundError("Application not found")
-        job = session.get(Job, application.job_id)
-        if job is None or job.is_deleted:
-            raise JobNotFoundError("Job not found")
-        if job.employer_id != user.id:
-            raise JobForbiddenError("Not the owner of this job")
+        application = _load_owned_application(session, user, application_id, lock=True)
         if application.version != data.version:
             raise ResourceVersionConflictError("Resource version conflict")
         application.status = data.status

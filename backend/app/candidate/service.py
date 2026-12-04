@@ -230,7 +230,10 @@ def _owned_application(
     """先检查角色，再检查申请存在性与所有权。"""
     _require_candidate(user)
     statement = select(Application).where(Application.id == application_id)
-    row = session.exec(statement.with_for_update() if lock else statement).first()
+    row = session.exec(
+        statement.with_for_update().execution_options(populate_existing=True)
+        if lock else statement
+    ).first()
     if row is None:
         raise NotFoundError("Application not found")
     if row.candidate_id != user.id:

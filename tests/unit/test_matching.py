@@ -59,13 +59,24 @@ def test_fp_can_2_recommendations_preserve_fields_and_rank_all_jobs(db, actors, 
     assert "is_deleted IS false" in str(query)
 
 
-def test_fp_match_1_employer_ties_use_name_then_stable_id(db, actors, result):
+@pytest.mark.parametrize(
+    "names,expected",
+    [
+        (("Alice", "alice", "zoe"), [1, 2, 3]),
+        (("alice", "Bob", "zoe"), [1, 2, 3]),
+        (("bob", "ALICE", "Alice"), [2, 3, 1]),
+        (("same", "SAME", "Same"), [1, 2, 3]),
+    ],
+)
+def test_fp_match_1_employer_ties_use_name_then_stable_id(
+    db, actors, result, names, expected
+):
     from types import SimpleNamespace
 
     job = Job(employer_id=actors[1].id, title="Job", description="Description")
     profiles = {
         UUID(int=i): CandidateProfile(user_id=UUID(int=i), display_name=name)
-        for i, name in [(3, "zoe"), (2, "alice"), (1, "Alice")]
+        for i, name in reversed(list(enumerate(names, 1)))
     }
     accounts = {
         candidate_id: User(
@@ -90,7 +101,7 @@ def test_fp_match_1_employer_ties_use_name_then_stable_id(db, actors, result):
         ) for application in applications
     ])
     rows = employer.list_job_applicants(db, actors[1], job.id)
-    assert [row.candidate_id.int for row in rows] == [1, 2, 3]
+    assert [row.candidate_id.int for row in rows] == expected
     assert all(row.email == accounts[row.candidate_id].email for row in rows)
     assert all(
         row.match_score == 100 and row.status == ApplicationStatus.Pending
