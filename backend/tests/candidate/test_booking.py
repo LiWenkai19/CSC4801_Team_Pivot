@@ -309,3 +309,67 @@ def test_issue43_valid_offset_creates_lists_and_persists_exact_slot(client, acco
     assert listed.json()[0]["id"] == data["id"]
     assert listed.json()[0]["starts_at"] == expected
     assert listed.json()[0]["is_booked"] is False
+
+@pytest.mark.parametrize("resource", ["booking", "job", "status"])
+@pytest.mark.parametrize("scope", ["owner", "foreign", "missing"])
+@pytest.mark.parametrize("body_kind", ["missing", "invalid", "valid"])
+def test_issue47_object_access_precedes_field_validation_without_writes(
+    client, interview, account, db, resource, scope, body_kind
+):
+    import json
+    from sqlmodel import SQLModel
+    from app.employer.model import Application, Job
+
+    data = interview
+    application_id = data["application"]["application_id"]
+    job_id = data["job"]["id"]
+    if resource == "booking":
+        method, path = "POST", f"/candidate/applications/{application_id}/booking"
+        headers = data["candidate"]
+        invalid, valid = {"slot_id": "not-a-uuid"}, {"slot_id": str(data["slot"].id)}
+    elif resource == "job":
+        method, path = "PATCH", f"/employer/jobs/{job_id}"
+        headers = data["employer"]
+        invalid = {"version": 1, "title": ""}
+        valid = {"version": 1, "title": "Updated job"}
+    else:
+        method, path = "PATCH", f"/employer/applications/{application_id}/status"
+        headers = data["employer"]
+        invalid = {"version": 2, "status": "not-a-status"}
+        valid = {"version": 2, "status": "Accepted"}
+    if scope == "foreign":
+        headers, _ = account("candidate" if resource == "booking" else "employer")
+    elif scope == "missing":
+        original = job_id if resource == "job" else application_id
+        path = path.replace(original, str(uuid.uuid4()))
+
+    def snapshot():
+        return {
+            table.name: sorted(
+                json.dumps(dict(row), sort_keys=True, default=str)
+                for row in db.connection().execute(table.select()).mappings()
+            )
+            for table in SQLModel.metadata.sorted_tables
+        }
+
+    payload = {} if body_kind == "missing" else invalid if body_kind == "invalid" else valid
+    before = snapshot()
+    response = client.request(method, path, headers=headers, json=payload)
+    expected = 403 if scope == "foreign" else 404 if scope == "missing" else (
+        (201 if resource == "booking" else 200) if body_kind == "valid" else 422
+    )
+    assert response.status_code == expected, response.text
+    db.expire_all()
+    if expected >= 400:
+        assert snapshot() == before
+    elif resource == "booking":
+        saved = db.exec(select(Booking)).one()
+        assert saved.application_id == uuid.UUID(application_id)
+        assert saved.slot_id == data["slot"].id
+        assert response.json()["booking_id"] == str(saved.id)
+    elif resource == "job":
+        saved = db.get(Job, uuid.UUID(job_id))
+        assert saved.title == "Updated job" and saved.version == 2
+    else:
+        saved = db.get(Application, uuid.UUID(application_id))
+        assert saved.status.value == "Accepted" and saved.version == 3

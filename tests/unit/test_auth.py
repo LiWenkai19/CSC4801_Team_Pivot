@@ -288,3 +288,65 @@ def test_fp_auth_3_openapi_documents_actual_error_shapes():
         actual = client.get("/candidate/jobs")
     assert actual.status_code == 401
     assert actual.json() == {"detail": "Not authenticated"}
+
+@pytest.mark.parametrize("resource", ["booking", "job", "status"])
+@pytest.mark.parametrize("scope", ["owner", "foreign", "missing", "wrong-role", "anonymous"])
+@pytest.mark.parametrize("body_kind", ["missing", "invalid"])
+def test_issue47_authorization_precedes_body_field_validation(
+    db, actors, result, resource, scope, body_kind
+):
+    from uuid import uuid4
+    from app.db.session import get_db
+    from app.employer.model import Application, Job
+
+    candidate, employer = actors
+    job = Job(
+        employer_id=employer.id if scope == "owner" else uuid4(),
+        title="Job", description="Description"
+    )
+    application = Application(
+        candidate_id=candidate.id if scope == "owner" else uuid4(), job_id=job.id
+    )
+    db.exec.return_value = result(first=None if scope == "missing" else application)
+    db.get.return_value = None if scope == "missing" else job
+    if resource == "booking":
+        path = f"/candidate/applications/{application.id}/booking"
+        method, valid_actor = "POST", candidate
+        invalid = {"slot_id": "not-a-uuid"}
+    elif resource == "job":
+        path = f"/employer/jobs/{job.id}"
+        method, valid_actor = "PATCH", employer
+        invalid = {"version": 1, "title": ""}
+    else:
+        path = f"/employer/applications/{application.id}/status"
+        method, valid_actor = "PATCH", employer
+        invalid = {"version": 1, "status": "not-a-status"}
+    actor = employer if resource == "booking" else candidate
+    if scope != "wrong-role":
+        actor = valid_actor
+
+    def identity():
+        if scope == "anonymous":
+            raise HTTPException(401, "Not authenticated")
+        return actor
+
+    previous = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[service.get_current_user] = identity
+    try:
+        response = TestClient(app).request(
+            method, path, json={} if body_kind == "missing" else invalid
+        )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+    expected = {"owner": 422, "foreign": 403, "missing": 404,
+                "wrong-role": 403, "anonymous": 401}[scope]
+    assert response.status_code == expected, response.text
+    if scope == "foreign":
+        expected_detail = ("Not the owner of this application" if resource == "booking"
+                           else "Not the owner of this job")
+        assert response.json() == {"detail": expected_detail}
+    db.add.assert_not_called()
+    db.execute.assert_not_called()
+    db.commit.assert_not_called()

@@ -252,8 +252,14 @@ def test_fp_sched_2_available_list_filters_owner_time_length_and_booking(
 def test_fp_sched_2_ineligible_booking(db, actors, result, case, error):
     row, slot = prepare_booking(db, actors, result, case)
     before = (row.status, slot.starts_at, slot.ends_at)
-    with pytest.raises(error):
-        candidate.book(db, actors[0], row.id, slot.id)
+    if case in ("slot-booked", "application-booked"):
+        expected = "Slot already booked" if case == "slot-booked" else "Application already booked"
+        with pytest.raises(HTTPException) as caught:
+            candidate_router.execute(candidate.book, db, actors[0], row.id, slot.id)
+        assert (caught.value.status_code, caught.value.detail) == (409, expected)
+    else:
+        with pytest.raises(error):
+            candidate.book(db, actors[0], row.id, slot.id)
     assert before == (row.status, slot.starts_at, slot.ends_at)
     db.add.assert_not_called()
     db.commit.assert_not_called()

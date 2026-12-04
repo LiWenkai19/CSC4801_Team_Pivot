@@ -56,6 +56,26 @@ def execute(action, *args):
         raise _to_http(error) from error
 
 
+def require_job_owner(
+    job_id: uuid.UUID,
+    session: Session = Depends(get_db),
+    user: User = Depends(require_employer),
+) -> User:
+    """先按 URL 检查职位归属，再验证编辑请求字段。"""
+    execute(service._load_owned_job, session, user, job_id)
+    return user
+
+
+def require_application_owner(
+    application_id: uuid.UUID,
+    session: Session = Depends(get_db),
+    user: User = Depends(require_employer),
+) -> User:
+    """先按 URL 检查申请所属职位，再验证状态请求字段。"""
+    execute(service._load_owned_application, session, user, application_id)
+    return user
+
+
 @employer_router.get("/company", response_model=CompanyPublic, responses=error_responses(401, 403, 404))
 def get_company(
     session: Session = Depends(get_db),
@@ -112,7 +132,7 @@ def update_job(
     job_id: uuid.UUID,
     payload: JobUpdate,
     session: Session = Depends(get_db),
-    user: User = Depends(require_employer),
+    user: User = Depends(require_job_owner),
 ):
     """局部修改职位；技能整体替换。"""
     return execute(service.update_job, session, user, job_id, payload)
@@ -150,7 +170,7 @@ def change_application_status(
     application_id: uuid.UUID,
     payload: ApplicationStatusUpdate,
     session: Session = Depends(get_db),
-    user: User = Depends(require_employer),
+    user: User = Depends(require_application_owner),
 ):
     """把申请设置为四个状态之一。"""
     return execute(
