@@ -79,7 +79,7 @@ async function bookingHarness() {
         }],
     ]);
     function view(component, props) {
-        return {state: [], effects: [], cursor: 0, render() {
+        return {state: [], effects: [], cursor: 0, updateProps(next) { props = next; }, render() {
             active = this;
             this.cursor = 0;
             const tree = component(props);
@@ -102,6 +102,7 @@ async function bookingHarness() {
         const booking = view(form.type, {...form.props, applicationId});
         const elements = type => find(booking.render(), node => node.type === type);
         return {calls, elements,
+            block: ids => booking.updateProps({...form.props, applicationId, unavailableSlotIds: ids}),
             load: () => elements('button')[0].props.onClick(),
             respond: handler => { response = handler; },
             select: value => elements('select')[0].props.onChange({target: {value}}),
@@ -381,6 +382,8 @@ async function applicantHarness() {
     ];
     let rows = structuredClone(initial);
     let fail;
+    let failJob;
+    let job = {id: 'job-a', title: 'Job', description: '', required_skills: ['python']};
     const saves = [];
     const overrides = new Map([
         ['react', renderer.hooks],
@@ -388,7 +391,7 @@ async function applicantHarness() {
         [path.join(src, 'contexts/AuthContext.tsx'), {useAuth: () => ({currentUser: {role: 'employer'}})}],
         [path.join(src, 'i18n/LanguageContext.ts'), {useLanguage: () => ({locale: 'en-US', t: key => key})}],
         [path.join(src, 'api/employer_api.ts'), {
-            getMyJob: async () => ({id: 'job-a', title: 'Job', description: '', required_skills: ['python']}),
+            getMyJob: async () => { if (failJob) throw failJob; return structuredClone(job); },
             listJobApplicants: async () => { if (fail) throw fail; return structuredClone(rows); },
             changeApplicationStatus: async (id, data) => {
                 saves.push([id, data]);
@@ -414,6 +417,9 @@ async function applicantHarness() {
     const elements = (id, type) => findElements(tree(id), node => node.type === type);
     const button = (id, key) => elements(id, 'button').find(node => JSON.stringify(node.props.children).includes(key));
     return {initial, saves, elements,
+        respondJob: value => { job = value; failJob = undefined; },
+        failJob: error => { failJob = error; },
+        jobTitle: () => findElements(root.render(), node => node.type === 'h2')[0].props.children,
         rows: () => all().map(node => node.props.applicant),
         respond: value => { rows = value; fail = undefined; },
         fail: error => { fail = error; },
@@ -500,4 +506,55 @@ test('issue 39 missing applicant response is an error rather than a false succes
     await page.check('bob');
     assert.deepEqual(page.rows(), page.initial);
     assert(page.elements('bob', 'p').some(node => node.props.role === 'alert'));
+});
+
+test('issue 54 cancelled refresh preserves the whole card and reverting a draft never locks recovery', async () => {
+    const page = await applicantHarness();
+    page.choose('bob', 'Rejected');
+    page.respond([{...page.initial[0], status: 'Accepted', version: 2}, page.initial[1]]);
+    const originalWindow = globalThis.window;
+    try {
+        globalThis.window = {confirm: () => false};
+        await page.check('bob');
+        assert.deepEqual(page.rows(), page.initial);
+        assert.equal(page.elements('bob', 'select')[0].props.value, 'Rejected');
+        page.choose('bob', 'Interviewing');
+        assert.equal(page.elements('bob', 'select')[0].props.value, 'Interviewing');
+        globalThis.window = {confirm: () => true};
+        await page.check('bob');
+        page.choose('bob', 'Pending');
+        assert(!page.elements('bob', 'button').find(b => b.props.type === 'submit').props.disabled);
+        await page.submit('bob');
+        assert.deepEqual(page.saves, [['bob', {status: 'Pending', version: 2}]]);
+    } finally { globalThis.window = originalWindow; }
+});
+
+test('issue 55 refresh replaces the job header with the matching applicant snapshot', async () => {
+    const page = await applicantHarness();
+    page.respondJob({id: 'job-a', title: 'Rust role', description: 'Rust', required_skills: ['rust']});
+    page.respond([{...page.initial[1], match_score: 100}, {...page.initial[0], match_score: 0}]);
+    await page.check('bob');
+    assert.equal(page.jobTitle(), 'Rust role');
+    assert.deepEqual(page.rows().map(r => r.match_score), [100, 0]);
+    const before = structuredClone(page.rows());
+    page.failJob(new Error('Job header unavailable'));
+    page.respond(page.initial);
+    await page.check('bob');
+    assert.equal(page.jobTitle(), 'Rust role');
+    assert.deepEqual(page.rows(), before, 'partial fetch success cannot publish half a refresh');
+});
+
+test('issue 57 a slot booked by a sibling cannot remain selected or be submitted', async () => {
+    const form = await bookingHarness();
+    form.respond(async () => [bookingSlot, {...bookingSlot, id: 'slot-b'}]);
+    await form.load();
+    form.select(bookingSlot.id);
+    form.block([bookingSlot.id]);
+    assert.equal(form.elements('select')[0].props.value, '');
+    assert(!form.elements('option').some(o => o.props.value === bookingSlot.id));
+    assert(form.elements('button').find(b => b.props.children === 'booking.confirm').props.disabled);
+    form.select('slot-b');
+    assert(!form.elements('button').find(b => b.props.children === 'booking.confirm').props.disabled);
+    await form.elements('button').find(b => b.props.children === 'booking.confirm').props.onClick();
+    assert.deepEqual(form.calls.filter(c => c[0] === 'book'), [['book', 'application-a', 'slot-b']]);
 });

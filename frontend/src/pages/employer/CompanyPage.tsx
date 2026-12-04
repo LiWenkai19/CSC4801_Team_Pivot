@@ -82,7 +82,7 @@ function CompanyPage() {
         pending.current = true
         setSubmitting(true)
         try {
-            const saved = await updateMyCompany({ ...changes, version: company.version })
+            const saved = await updateMyCompany({ ...changes, version: company.version }, company.user_id)
             setCompany(saved)
             setName(saved.company_name)
             setDescription(saved.company_description)

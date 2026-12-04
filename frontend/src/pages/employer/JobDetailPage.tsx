@@ -22,7 +22,7 @@ function bookingTime(value: string, locale: Locale): string {
 }
 
 /** 每张申请人卡片独立保存状态，提交失败时保留当前选择。 */
-function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant: ApplicantPublic; jobId: string; onUpdated: (id: string, status: ApplicationStatus, version: number) => void; onRefreshed: (rows: ApplicantPublic[]) => void }) {
+function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant: ApplicantPublic; jobId: string; onUpdated: (id: string, status: ApplicationStatus, version: number) => void; onRefreshed: (rows: ApplicantPublic[], job: JobPublic) => void }) {
     const { locale, t } = useLanguage()
     const [selected, setSelected] = useState<ApplicationStatus>(applicant.status)
     const [submitting, setSubmitting] = useState(false)
@@ -38,8 +38,9 @@ function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant
         if (selected === accepted.current.status) {
             accepted.current = { status: applicant.status, version: applicant.version }
             setSelected(applicant.status)
+            setConflict(false)
         } else setConflict(true)
-    }, [applicant.status, applicant.version, selected])
+    }, [applicant.status, applicant.version])
 
     async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault()
@@ -64,14 +65,15 @@ function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant
     }
 
     async function latestStatus() {
-        const rows = await listJobApplicants(jobId)
+        const [job, rows] = await Promise.all([getMyJob(jobId), listJobApplicants(jobId)])
         const latest = rows.find(row => row.application_id === applicant.application_id)
         if (!latest) throw new ApiError('Application not found', 404)
-        onRefreshed(rows)
-        return latest
+        return { latest, rows, job }
     }
 
-    function applyLatest(latest: ApplicantPublic) {
+    function applyLatest(snapshot: Awaited<ReturnType<typeof latestStatus>>) {
+        const { latest, rows, job } = snapshot
+        onRefreshed(rows, job)
         onUpdated(latest.application_id, latest.status, latest.version)
         accepted.current = { status: latest.status, version: latest.version }
         setSelected(latest.status)
@@ -98,8 +100,10 @@ function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant
         const version = accepted.current.version
         const dirty = selected !== accepted.current.status
         try {
-            const latest = await latestStatus()
+            const snapshot = await latestStatus()
+            const { latest, rows, job } = snapshot
             if (latest.version === version) {
+                onRefreshed(rows, job)
                 setNotice('edit.upToDate')
                 return
             }
@@ -107,7 +111,7 @@ function ApplicantCard({ applicant, jobId, onUpdated, onRefreshed }: { applicant
                 setConflict(true)
                 if (!window.confirm(t('edit.discardConfirm'))) return
             }
-            applyLatest(latest)
+            applyLatest(snapshot)
         } catch (reason) { setError(apiFeedback(reason, 'edit.checkFailed')) }
         finally { pending.current = false; setReloading(false) }
     }
@@ -212,7 +216,8 @@ function JobDetail({ jobId }: { jobId: string | undefined }) {
         setApplicants(previous => previous.map(applicant => applicant.application_id === id ? { ...applicant, status, version } : applicant))
     }
 
-    function refreshApplicants(rows: ApplicantPublic[]) {
+    function refreshApplicants(rows: ApplicantPublic[], latestJob: JobPublic) {
+        setJob(latestJob)
         setApplicants(rows)
     }
 

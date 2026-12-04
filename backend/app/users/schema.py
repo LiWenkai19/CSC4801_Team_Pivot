@@ -37,6 +37,12 @@ NonBlankName = Annotated[
 ResourceVersion = Annotated[StrictInt, Field(gt=0)]
 
 
+def _single_line_password(value: str) -> str:
+    if "\r" in value or "\n" in value:
+        raise ValueError("Passwords cannot contain line breaks")
+    return value
+
+
 class ErrorResponse(SQLModel):
     """认证、权限及业务拒绝共用的响应体；不包含请求原文。"""
 
@@ -54,7 +60,7 @@ class UserCreate(SQLModel):
     model_config = {"extra": "forbid"}
 
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: Annotated[str, AfterValidator(_single_line_password)] = Field(min_length=8)
     role: Role
 
 

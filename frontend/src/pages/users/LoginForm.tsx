@@ -42,7 +42,8 @@ function LoginForm() {
                         <label htmlFor="login-email">{t('auth.email')}</label>
                         <input
                             id="login-email"
-                            type="email"
+                            type="text"
+                            inputMode="email"
                             autoComplete="username"
                             placeholder={t('auth.emailPlaceholder')}
                             value={email}

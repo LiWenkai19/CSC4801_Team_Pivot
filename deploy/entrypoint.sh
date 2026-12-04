@@ -43,6 +43,21 @@ unix_socket_directories = '/tmp'
 EOF
 fi
 
+supervisor_pid=
+shutdown() {
+    trap - EXIT TERM INT
+    if [ -n "$supervisor_pid" ]; then
+        kill -TERM "$supervisor_pid" 2>/dev/null || true
+        wait "$supervisor_pid" || true
+    fi
+    if su postgres -s /bin/bash -c "$PGBIN/pg_ctl -D '$PGDATA' status" >/dev/null 2>&1; then
+        log "stopping PostgreSQL cleanly"
+        su postgres -s /bin/bash -c "$PGBIN/pg_ctl -D '$PGDATA' -m fast -t 4 -w stop"
+    fi
+}
+trap shutdown EXIT
+trap 'exit 0' TERM INT
+
 log "starting PostgreSQL"
 su postgres -s /bin/bash -c \
     "$PGBIN/pg_ctl -D '$PGDATA' -l '$PGLOG' -w start" || {
@@ -63,7 +78,7 @@ if ! "$PGBIN/pg_isready" -h 127.0.0.1 -p 5432 -q; then
     exit 1
 fi
 
-if ! PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U "$DB_USER" -tAc \
+if ! PGPASSWORD="$DB_PASSWORD" psql -h 127.0.0.1 -U "$DB_USER" -d postgres -tAc \
         "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" | grep -q 1; then
     log "creating database $DB_NAME"
     PGPASSWORD="$DB_PASSWORD" createdb -h 127.0.0.1 -U "$DB_USER" "$DB_NAME"
@@ -74,4 +89,6 @@ log "applying Alembic migrations"
 python -m alembic upgrade head
 
 log "starting supervisord (uvicorn on 127.0.0.1:8000, nginx on :80)"
-exec /usr/bin/supervisord -c /deploy/supervisord.conf
+/usr/bin/supervisord -c /deploy/supervisord.conf &
+supervisor_pid=$!
+wait "$supervisor_pid"

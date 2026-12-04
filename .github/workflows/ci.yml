@@ -212,6 +212,9 @@ jobs:
           echo "frontend index GET / -> $code"
           test "$code" = "200"
 
+      - name: Persistent PostgreSQL restart regressions
+        run: python3 tests/deployment_checks.py --image csc4801-final
+
       - name: Container logs on failure
         if: failure()
         run: docker logs csc4801

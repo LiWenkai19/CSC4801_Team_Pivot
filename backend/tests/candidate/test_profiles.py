@@ -292,3 +292,36 @@ def test_issue33_boundary_skill_remains_available_to_matching(client, account, j
     matched = next(row for row in response.json() if row["id"] == posting["id"])
     assert matched["match_score"] == 100
     assert matched["required_skills"] == [skill]
+
+@pytest.mark.parametrize("role", ["candidate", "employer"])
+@pytest.mark.parametrize("payload_kind", ["valid", "missing-version", "stale-version"])
+def test_issue58_stale_editor_cannot_write_the_new_account(client, account, role, payload_kind):
+    old_headers, old_id = account(role)
+    new_headers, new_id = account(role)
+    route = "/candidate/profile" if role == "candidate" else "/employer/company"
+    field = "resume_text" if role == "candidate" else "company_description"
+    before_old = client.get(route, headers=old_headers).json()
+    before_new = client.get(route, headers=new_headers).json()
+    payload = {field: "Private draft from previous account"}
+    if payload_kind != "missing-version":
+        payload["version"] = 999 if payload_kind == "stale-version" else before_old["version"]
+    rejected = client.patch(route, headers=new_headers | {"X-Expected-User-ID": str(old_id)}, json=payload)
+    assert rejected.status_code == 403
+    assert client.get(route, headers=old_headers).json() == before_old
+    assert client.get(route, headers=new_headers).json() == before_new
+    saved = client.patch(route, headers=new_headers | {"X-Expected-User-ID": str(new_id)},
+                         json={"version": before_new["version"], field: "Own current account"})
+    assert saved.status_code == 200 and saved.json()[field] == "Own current account"
+    assert saved.json()["version"] == before_new["version"] + 1
+
+
+@pytest.mark.parametrize("password", ["abcd\nefgh1", "abcd\refgh1"])
+def test_issue59_rejected_registration_creates_no_account_or_session(client, db, password):
+    from sqlmodel import select
+    from app.users.model import User, UserSession
+    response = client.post("/users/register", json={
+        "email": "line-break@example.com", "password": password, "role": "candidate"
+    })
+    assert response.status_code == 422
+    assert db.exec(select(User)).all() == []
+    assert db.exec(select(UserSession)).all() == []

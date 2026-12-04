@@ -8,7 +8,7 @@ import { apiFeedback } from '../../i18n/apiFeedback'
 import { formatShanghaiTime } from '../../i18n/dates'
 
 /** 每份申请独立管理时段请求，避免不同申请的加载结果互相覆盖。 */
-function BookingForm({ applicationId, onBooked, onRefresh }: { applicationId: string; onBooked: (booking: BookingPublic) => void; onRefresh: () => void }) {
+function BookingForm({ applicationId, onBooked, onRefresh, unavailableSlotIds = [] }: { applicationId: string; onBooked: (booking: BookingPublic) => void; onRefresh: () => void; unavailableSlotIds?: string[] }) {
     const { locale, t } = useLanguage()
     const [slots, setSlots] = useState<InterviewSlot[] | null>(null)
     const [selected, setSelected] = useState('')
@@ -16,6 +16,8 @@ function BookingForm({ applicationId, onBooked, onRefresh }: { applicationId: st
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState<MessageKey | ''>('')
     const pending = useRef(false)
+    const availableSlots = slots?.filter(slot => !unavailableSlotIds.includes(slot.id)) ?? []
+    const chosen = availableSlots.some(slot => slot.id === selected) ? selected : ''
     async function load() {
         if (pending.current) return
         pending.current = true
@@ -31,11 +33,11 @@ function BookingForm({ applicationId, onBooked, onRefresh }: { applicationId: st
         finally { pending.current = false; setLoading(false) }
     }
     async function book() {
-        if (pending.current || !selected) return
+        if (pending.current || !chosen) return
         pending.current = true
         setSaving(true)
         setError('')
-        try { onBooked(await bookSlot(applicationId, selected)) }
+        try { onBooked(await bookSlot(applicationId, chosen)) }
         catch (reason) {
             setError(apiFeedback(reason, 'booking.failed'))
             setSlots(null)
@@ -45,13 +47,13 @@ function BookingForm({ applicationId, onBooked, onRefresh }: { applicationId: st
     return <div className="page-section">
         <button type="button" disabled={loading || saving} onClick={load}>{loading ? t('common.loading') : t('booking.loadSlots')}</button>
         {error && <div className="record-stack"><p className="feedback" role="alert">{t(error)}</p><div><button type="button" onClick={onRefresh}>{t('applications.refresh')}</button></div></div>}
-        {slots && (slots.length === 0 ? <p>{t('booking.noSlots')}</p> : <div className="booking-controls">
+        {slots && (availableSlots.length === 0 ? <p>{t('booking.noSlots')}</p> : <div className="booking-controls">
             <label htmlFor={`slot-${applicationId}`}>{t('booking.select')}</label>
-            <select id={`slot-${applicationId}`} value={selected} disabled={saving || loading} onChange={event => setSelected(event.target.value)}>
+            <select id={`slot-${applicationId}`} value={chosen} disabled={saving || loading} onChange={event => setSelected(event.target.value)}>
                 <option value="">{t('booking.choose')}</option>
-                {slots.map(slot => <option key={slot.id} value={slot.id}>{formatShanghaiTime(slot.starts_at, locale)} – {formatShanghaiTime(slot.ends_at, locale)}</option>)}
+                {availableSlots.map(slot => <option key={slot.id} value={slot.id}>{formatShanghaiTime(slot.starts_at, locale)} – {formatShanghaiTime(slot.ends_at, locale)}</option>)}
             </select>
-            <button className="button-primary" type="button" disabled={!selected || saving || loading} onClick={book}>{saving ? t('booking.booking') : t('booking.confirm')}</button>
+            <button className="button-primary" type="button" disabled={!chosen || saving || loading} onClick={book}>{saving ? t('booking.booking') : t('booking.confirm')}</button>
         </div>)}
     </div>
 }
@@ -83,7 +85,7 @@ function ApplicationsPage() {
                 <h2><Link className="record-title" to={`/candidate/jobs/${row.job_id}`}>{row.job_title}</Link></h2>
                 <p className="record-meta">{t('common.companyValue', { name: row.company_name })}</p><p className="status-chip">{t('applications.statusValue', { status: t(`status.${row.status}`) })}</p>
                 {row.booking ? <p className="feedback" role="status">{t('booking.bookedLabel')}<time dateTime={row.booking.starts_at}>{formatShanghaiTime(row.booking.starts_at, locale)}</time> – <time dateTime={row.booking.ends_at}>{formatShanghaiTime(row.booking.ends_at, locale)}</time></p>
-                    : row.status === 'Interviewing' ? <BookingForm applicationId={row.application_id} onRefresh={refresh} onBooked={booking => setRows(previous => previous.map(item => item.application_id === row.application_id ? { ...item, booking } : item))} />
+                    : row.status === 'Interviewing' ? <BookingForm unavailableSlotIds={rows.flatMap(item => item.booking ? [item.booking.slot_id] : [])} applicationId={row.application_id} onRefresh={refresh} onBooked={booking => setRows(previous => previous.map(item => item.application_id === row.application_id ? { ...item, booking } : item))} />
                     : <p>{t('booking.noBooking')}</p>}
             </li>)}
         </ul>)}

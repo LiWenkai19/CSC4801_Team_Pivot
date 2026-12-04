@@ -30,6 +30,8 @@ FastAPI registers four business routers in `backend/app/main.py`. Request and re
 - **`employer`** manages company profiles, job postings, applicant rankings, and application status updates.
 - **`interview`** manages employer availability, including creating, listing, and deleting slots. The candidate booking service uses the same slot and booking records.
 
+Candidate recommendation and application read services use independent read-only PostgreSQL `REPEATABLE READ` transactions, so multi-query responses use one committed snapshot without changing authentication or write isolation.
+
 Candidate recommendations and employer applicant rankings call the same `match_score` function in `backend/app/employer/matching.py`, so both calculate the same score for a given candidate and job.
 
 ## Data Model and Relationships
@@ -153,7 +155,7 @@ erDiagram
 
 ### Login throttling and new-account password policy (#28)
 
-New registrations require at least **8 Unicode characters** in the password (no trimming or composition rules); shorter passwords return 422 before any account or session is created. Existing accounts can still log in with their original passwords, including shorter legacy passwords.
+New registrations require at least **8 Unicode characters** in the password, without trimming or composition rules. New passwords cannot contain carriage returns or line feeds because the single-line sign-in field cannot preserve them; shorter passwords return 422 before any account or session is created. Existing accounts can still log in with their original passwords, including shorter legacy passwords.
 
 Before credential verification, a shared PostgreSQL counter admits at most **10 login attempts per source IP in a 60-second window**, starting with the first admitted attempt. Successful logins and parsed requests with invalid fields also consume the budget. Further requests return 429 with a generic message and an integer Retry-After in seconds, without verifying a password or creating a session. Rejected attempts do not extend the window; a fresh window is available after expiry. This quota is independent of account email/existence and persists across backend restarts and workers. Expired counter rows are reclaimed in batches of at most 100 per request.
 
@@ -197,6 +199,8 @@ For a role-protected route, FastAPI resolves `get_valid_session`, then `require_
 | `POST /users/employer/profile` and all `/employer` routes, including interview slot management | `require_employer`. |
 
 For booking creation, job edits, and application status edits, a parseable JSON request is authenticated and its URL-selected object is checked before validating body fields: unauthenticated callers receive `401`, wrong roles or owners receive `403`, and missing objects receive `404`. An authorized owner with invalid body fields receives `422`. Malformed JSON or invalid URL UUIDs can still return `422` because the request or object identifier cannot be parsed. The write services repeat access checks under their existing transaction guards.
+
+Candidate and company profile editors send the loaded record's user ID in `X-Expected-User-ID`. The server rejects a mismatch with the authenticated session as `403` before validation or writes, so a stale tab cannot save one account's draft into a newly signed-in account with the same version. Existing API clients may omit this optional header and address their current session's own profile.
 
 The business services use the authenticated account to determine ownership. An ID supplied in a URL or request body selects a resource for the service to check. An ownership violation returns `403`, and an authorized lookup of a missing resource returns `404`. `409` indicates that the current resource state prevents the operation, while `422` indicates invalid input.
 
