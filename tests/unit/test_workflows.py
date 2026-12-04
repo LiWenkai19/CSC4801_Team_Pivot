@@ -261,7 +261,12 @@ def test_fp_can_3_pending_duplicate_and_application_owner(
         saved = candidate.apply(db, actors[0], job.id)
         assert saved.candidate_id == actors[0].id and saved.job_id == job.id
         assert saved.status == ApplicationStatus.Pending
+        db.add.assert_called_once_with(saved)
         db.commit.assert_called_once()
+        db.refresh.assert_called_once_with(saved)
+        from unittest.mock import call
+
+        db.assert_has_calls([call.add(saved), call.commit(), call.refresh(saved)])
 
 
 def test_fp_sec_1_other_candidate_cannot_read_application(db, actors, result):
@@ -285,11 +290,48 @@ def test_fp_can_3_owned_application_read_and_list_are_scoped(
     db.commit.assert_not_called()
 
 
-def test_fp_can_3_booking_is_visible_in_both_role_serializers(db, actors, result):
-    from datetime import datetime, timedelta, timezone
+@pytest.mark.parametrize("operation", ["list", "get"])
+@pytest.mark.parametrize("status", list(ApplicationStatus))
+def test_issue68_candidate_application_views_preserve_all_statuses(
+    db, actors, result, operation, status
+):
+    application = Application(candidate_id=actors[0].id, job_id=uuid4(), status=status,
+                              version=3)
+    db.exec.side_effect = [
+        result(first=application, rows=[application]),
+        result(rows=[(application.job_id, "Applied job", "Employer")]),
+        result(rows=[]),
+    ]
+    if operation == "list":
+        views = candidate.list_applications(db, actors[0])
+        assert len(views) == 1
+        view = views[0]
+    else:
+        view = candidate.get_application(db, actors[0], application.id)
+    assert view.status == status
+    assert view.application_id == application.id and view.version == 3
+    assert view.job_id == application.job_id and view.job_title == "Applied job"
+    assert view.company_name == "Employer" and view.created_at == application.created_at
+    assert view.booking is None
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
 
+
+@pytest.mark.parametrize("status,skills,expected_skills,score,booked", [
+    (ApplicationStatus.Pending, [], [], 0, False),
+    (ApplicationStatus.Accepted, ["rust", "rust"], ["rust"], 0, True),
+    (ApplicationStatus.Rejected, ["sql"], ["sql"], 50, False),
+    (ApplicationStatus.Interviewing, ["sql", "python", "sql"], ["python", "sql"], 100, True),
+])
+def test_fp_can_3_booking_is_visible_in_both_role_serializers(
+    db, actors, result, status, skills, expected_skills, score, booked
+):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    job = Job(employer_id=actors[1].id, title="Job", description="Details")
     application = Application(
-        candidate_id=actors[0].id, job_id=uuid4(), status=ApplicationStatus.Interviewing
+        candidate_id=actors[0].id, job_id=job.id, status=status, version=5
     )
     start = datetime(2030, 5, 2, tzinfo=timezone.utc)
     slot = InterviewSlot(
@@ -297,23 +339,42 @@ def test_fp_can_3_booking_is_visible_in_both_role_serializers(db, actors, result
     )
     booking = Booking(application_id=application.id, slot_id=slot.id)
     db.exec.side_effect = [
+        result(first=application),
         result(rows=[(application.job_id, "Job", "Company")]),
         result(
             rows=[(application.id, booking.id, slot.id, slot.starts_at, slot.ends_at)]
+            if booked else []
         ),
     ]
-    view = candidate._applications_public(db, [application])[0]
+    view = candidate.get_application(db, actors[0], application.id)
     assert view.job_title == "Job" and view.company_name == "Company"
-    assert view.booking.booking_id == booking.id and view.booking.slot_id == slot.id
+    assert view.status == status and view.version == 5
     db.exec.side_effect = None
-    db.exec.return_value = result(first=booking)
-    db.get.return_value = slot
-    employer_view = employer._booking_public(db, application.id)
-    assert employer_view.booking_id == view.booking.booking_id
-    assert (
-        employer_view.starts_at == view.booking.starts_at
-        and employer_view.ends_at == view.booking.ends_at
-    )
+    db.get.return_value = job
+    db.exec.return_value = result(rows=[SimpleNamespace(
+        application_id=application.id, version=application.version,
+        candidate_id=application.candidate_id, display_name="Candidate",
+        email=actors[0].email, status=status, skill=skill, required_skill=required,
+        booking_id=booking.id if booked else None, slot_id=slot.id if booked else None,
+        starts_at=start if booked else None, ends_at=slot.ends_at if booked else None,
+    ) for skill in skills or [None] for required in ["python", "sql"]])
+    rows = employer.list_job_applicants(db, actors[1], job.id)
+    assert len(rows) == 1
+    employer_view = rows[0]
+    assert employer_view.application_id == application.id and employer_view.version == 5
+    assert employer_view.candidate_id == actors[0].id
+    assert employer_view.display_name == "Candidate" and employer_view.email == actors[0].email
+    assert employer_view.status == status and employer_view.skills == expected_skills
+    assert employer_view.match_score == score
+    if booked:
+        for record in [view.booking, employer_view.booking]:
+            assert record is not None
+            assert record.booking_id == booking.id and record.slot_id == slot.id
+            assert record.starts_at == start and record.ends_at == slot.ends_at
+    else:
+        assert view.booking is None and employer_view.booking is None
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
 
 
 def test_fp_emp_1_company_profile(db, actors, result):

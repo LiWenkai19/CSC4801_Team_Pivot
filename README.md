@@ -165,6 +165,17 @@ checks deleted-job reads, edits and applicant lists;
 skill rows added during edits, including whitespace, case, duplicates and clearing.
 Each corresponding one-line regression is detected by the required unit command.
 
+FP-CAN-3 persistence is asserted by
+`tests/unit/test_workflows.py::test_fp_can_3_pending_duplicate_and_application_owner`,
+including enrollment of the exact new application before commit and refresh.
+`test_issue68_candidate_application_views_preserve_all_statuses` in the same file
+checks list and detail views for all four stored statuses. The mapped
+`test_fp_can_3_booking_is_visible_in_both_role_serializers` now calls the actual
+candidate detail and employer applicant services, checking identity, version,
+status, deduplicated skills, score, and exact booking IDs/times. Its four cases
+include booked/unbooked rows, empty skills and a booking retained after a status
+change; an unused helper is not used as endpoint evidence.
+
 | Requirement ID | Implementation file(s) | Required named unit tests | Mutation-hardening unit tests (P7, required suite) | Supplementary evidence (not required by FP-TEST-1) |
 |---|---|---|---|---|
 | FP-ARCH-1 | `backend/app/main.py`, `backend/app/users/model.py`, `backend/app/employer/model.py`, `frontend/src/App.tsx`, `Dockerfile`, `deploy/` | — (architecture is exercised end-to-end) | — | Full-stack browser and PostgreSQL evidence and the single-container Docker build/start check; CI runs the documented commands inside the image. |
